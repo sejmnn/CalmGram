@@ -478,6 +478,9 @@ struct CalmWebView: UIViewRepresentable {
                 guard mode.tab != nil, let raw = body["tab"] as? String, let tab = AppTab(rawValue: raw) else { return }
                 let url = (body["href"] as? String).flatMap { URL(string: $0, relativeTo: NavigationGuard.home)?.absoluteURL }
                 model.open(url, in: tab)
+            case "dismissKeyboard":
+                webView?.endEditing(true)
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             case "bg":
                 if let color = body["color"] as? String, let dark = body["dark"] as? Bool {
                     model.learnBackground(color, dark: dark)

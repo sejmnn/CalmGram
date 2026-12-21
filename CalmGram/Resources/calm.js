@@ -596,6 +596,7 @@
       if (dy > 24 && dy > Math.abs(dx) && Date.now() - st < 600) {
         armed = false;
         document.activeElement.blur();
+        post({ type: 'dismissKeyboard' }); // the keyboard itself belongs to the app
         dbg('keyboard closed by swipe');
       }
     }, { passive: true, capture: true });
