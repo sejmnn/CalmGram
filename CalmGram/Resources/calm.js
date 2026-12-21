@@ -572,7 +572,7 @@
     }
   }, { capture: true, passive: true });
 
-  // ---- Chat keyboard: a quick vertical swipe on the messages closes it -------
+  // ---- Chat keyboard: a quick swipe down just above it closes it ------------
   (() => {
     let sx = 0, sy = 0, st = 0, armed = false;
     const typing = () => {
@@ -584,12 +584,16 @@
       if (route !== 'thread' || e.touches.length !== 1 || !typing()) return;
       const t = e.touches[0];
       if (document.activeElement.contains(e.target) || (e.target.closest && e.target.closest('form, [role="textbox"]'))) return;
+      // Only the strip just above the keyboard (the keyboard itself never
+      // reaches the page); higher up, scrolling the chat works as usual.
+      const vv = window.visualViewport, visible = vv ? vv.height + vv.offsetTop : window.innerHeight;
+      if (t.clientY < visible - Math.max(160, visible * 0.3)) return;
       sx = t.clientX; sy = t.clientY; st = Date.now(); armed = true;
     }, { passive: true, capture: true });
     document.addEventListener('touchmove', (e) => {
       if (!armed) return;
       const t = e.touches[0], dy = t.clientY - sy, dx = t.clientX - sx;
-      if (Math.abs(dy) > 28 && Math.abs(dy) > Math.abs(dx) && Date.now() - st < 600) {
+      if (dy > 24 && dy > Math.abs(dx) && Date.now() - st < 600) {
         armed = false;
         document.activeElement.blur();
         dbg('keyboard closed by swipe');
