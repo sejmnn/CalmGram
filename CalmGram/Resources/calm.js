@@ -68,6 +68,34 @@
     }, true);
   }
 
+  // Debug: which server calls Instagram makes (names only, no content).
+  if (window.__calmDebug) {
+    const name = (url, body) => {
+      let n = '';
+      try {
+        const b = typeof body === 'string' ? body : (body instanceof URLSearchParams ? body.toString() : '');
+        const m = /fb_api_req_friendly_name=([^&]+)/.exec(b); if (m) n = decodeURIComponent(m[1]);
+      } catch (_) {}
+      return String(url).replace(location.origin, '').split('?')[0] + (n ? ' ' + n : '');
+    };
+    const interesting = (s) => !/\/(logging|ajax\/bz|ajax\/qm|bulk-route-definitions|web\/fxcal|ajax\/bootloader)/.test(s);
+    const of = window.fetch;
+    window.fetch = function (input, init) {
+      try { const s = name(input && input.url || input, init && init.body); if (interesting(s)) dbg('NET fetch ' + s); } catch (_) {}
+      return of.apply(this, arguments);
+    };
+    const oo = XMLHttpRequest.prototype.open, os = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (m, u) { this.__calmUrl = u; return oo.apply(this, arguments); };
+    XMLHttpRequest.prototype.send = function (body) {
+      try { const s = name(this.__calmUrl, body); if (interesting(s)) dbg('NET xhr ' + s); } catch (_) {}
+      return os.apply(this, arguments);
+    };
+    if (navigator.sendBeacon) {
+      const ob = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = (u, d) => { try { const s = name(u, d); if (interesting(s)) dbg('NET beacon ' + s); } catch (_) {} return ob(u, d); };
+    }
+  }
+
   document.addEventListener('click', (e) => {
     const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a) return;
@@ -504,8 +532,27 @@
     fixProfileCounts(node);
   }
 
+  // The page's own "<" at the top of a tab's main page (feed, inbox) leads
+  // nowhere useful: the app's tab bar does the navigating. Inside a chat or
+  // a profile it stays, it's the only way back there.
+  function hideRootBack() {
+    const p = location.pathname;
+    if (!(route === 'feed' || p === '/direct/inbox/' || p === '/direct/')) return;
+    for (const svg of document.querySelectorAll('svg[aria-label]')) {
+      if (!/^(zpět|back|předchozí)$/i.test(svg.getAttribute('aria-label') || '')) continue;
+      const r = svg.getBoundingClientRect();
+      if (r.top > 140 || r.left > 120 || r.width === 0) continue;
+      if (svg.classList.contains('calm-hidden')) continue;
+      const btn = svg.closest('a, button, [role="button"], [role="link"]');
+      // Just the arrow: the feed's "< Sledují" is one button with the title.
+      if (btn && !btn.textContent.trim()) hide(btn); else hide(svg);
+      dbg('root back arrow hidden');
+    }
+  }
+
   function fullPass() {
     processNode(document.body);
+    hideRootBack();
     maskAfterCutoff();
     placeEndCard();
     hideBottomChrome();
@@ -563,7 +610,7 @@
     if (!chromeQueued) {
       // Layout-reading work, at most a few times per second.
       chromeQueued = true;
-      setTimeout(() => { chromeQueued = false; reportChrome(); hideBottomChrome(); }, 250);
+      setTimeout(() => { chromeQueued = false; reportChrome(); hideBottomChrome(); hideRootBack(); }, 250);
     }
   }).observe(html, { childList: true, subtree: true });
 
