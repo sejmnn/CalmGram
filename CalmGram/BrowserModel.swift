@@ -95,7 +95,63 @@ final class BrowserModel {
     /// The tab bar hides inside a chat thread and in viewers, like the real app.
     var showsTabBar = true
     /// Tabs whose page has drawn real content at least once.
-    var readyTabs: Set<AppTab> = []
+    var readyTabs: Set<AppTab> = [] {
+        didSet {
+            // Keep the "last screen" pictures fresh even if the app gets killed.
+            if readyTabs.count > oldValue.count {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.saveSnapshots() }
+            }
+            // Home is up: quietly load the other tabs so they open instantly.
+            if readyTabs.contains(.home), loadedTabs.count < AppTab.allCases.count, !prewarmQueued {
+                prewarmQueued = true
+                let session = session
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    guard let self, self.session == session else { return }
+                    self.loadedTabs = Set(AppTab.allCases)
+                }
+            }
+        }
+    }
+    @ObservationIgnored private var prewarmQueued = false
+
+    // MARK: Last-screen pictures
+    // At launch (or after switching accounts) each tab shows what it looked like
+    // last time while Instagram loads, instead of an empty loading screen.
+
+    private(set) var snapshots: [AppTab: UIImage] = [:]
+
+    init() { loadSnapshots() }
+
+    private func snapshotURL(_ tab: AppTab, account: String) -> URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return dir.appendingPathComponent("snap-\(account)-\(tab.rawValue).jpg")
+    }
+
+    func loadSnapshots() {
+        var out: [AppTab: UIImage] = [:]
+        for tab in AppTab.allCases {
+            if let img = UIImage(contentsOfFile: snapshotURL(tab, account: currentAccountID).path) { out[tab] = img }
+        }
+        snapshots = out
+    }
+
+    /// Pictures of every tab that shows real content (not while a viewer is open).
+    func saveSnapshots(completion: (() -> Void)? = nil) {
+        let account = currentAccountID
+        let group = DispatchGroup()
+        for (tab, web) in webViews where readyTabs.contains(tab) && !immersive && reel == nil {
+            guard !(web.url?.path ?? "").hasPrefix("/accounts") else { continue }
+            group.enter()
+            web.takeSnapshot(with: nil) { [weak self] image, _ in
+                if let self, let data = image?.jpegData(compressionQuality: 0.75) {
+                    try? data.write(to: self.snapshotURL(tab, account: account), options: .atomic)
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { completion?() }
+    }
+
     /// Tabs whose web view exists. Others are created on first visit.
     var loadedTabs: Set<AppTab> = [.home]
 
@@ -135,6 +191,7 @@ final class BrowserModel {
         switching = true
         let from = currentAccountID
         Task { @MainActor in
+            await withCheckedContinuation { done in saveSnapshots { done.resume() } }
             await CookieVault.swap(saveAs: from, restore: id)
             currentAccountID = id
             saveAccounts()
@@ -166,6 +223,8 @@ final class BrowserModel {
         pendingURL.removeAll()
         reel = nil
         readyTabs = []
+        prewarmQueued = false
+        loadSnapshots()
         loadedTabs = [.home]
         selectedTab = .home
         setImmersive(false)
@@ -279,6 +338,7 @@ final class BrowserModel {
     }
 
     private func tabChanged() {
+        saveSnapshots()
         setImmersive(false)
         showsTabBar = true
         for (tab, web) in webViews {

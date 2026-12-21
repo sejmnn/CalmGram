@@ -767,20 +767,26 @@
     }
   }
 
-  // Own profile: the "username ˅" title opens Instagram's account switcher.
-  // CalmGram switches accounts itself, so the title is plain text here.
+  // Own profile and inbox: the "username ˅" title opens Instagram's account
+  // switcher. CalmGram switches accounts itself, so the title is plain text.
   function hideAccountSwitcher() {
     const c = comps(location.pathname);
-    if (c.length !== 1 || !isProfile(c)) return;
-    const user = c[0].toLowerCase();
-    for (const el of document.querySelectorAll('button, [role="button"], a')) {
-      if (el.dataset.calmNoSwitch) continue;
-      if ((el.textContent || '').trim().toLowerCase() !== user || !el.querySelector('svg')) continue;
-      const r = el.getBoundingClientRect();
-      if (r.top > 120 || r.width === 0) continue;
-      el.dataset.calmNoSwitch = '1';
-      el.style.pointerEvents = 'none';
-      for (const svg of el.querySelectorAll('svg')) svg.classList.add('calm-hidden');
+    const inbox = location.pathname === '/direct/inbox/' || location.pathname === '/direct/';
+    if (!inbox && !(c.length === 1 && isProfile(c))) return;
+    for (const svg of document.querySelectorAll('svg[aria-label]')) {
+      if (!/(šip\w* dolů|chevron|down)/i.test(svg.getAttribute('aria-label') || '')) continue;
+      const r = svg.getBoundingClientRect();
+      if (r.top > 130 || r.width === 0 || svg.classList.contains('calm-hidden')) continue;
+      const btn = svg.closest('button, [role="button"], a');
+      if (!btn) continue;
+      svg.classList.add('calm-hidden');
+      btn.style.pointerEvents = 'none';
+      // Same title size as in the chats.
+      if (!inbox) {
+        for (const t of btn.querySelectorAll('span, h1, h2, div')) {
+          if (t.children.length === 0 && t.textContent.trim()) { t.style.fontSize = '20px'; t.style.fontWeight = '700'; t.style.whiteSpace = 'nowrap'; btn.style.whiteSpace = 'nowrap'; btn.style.maxWidth = 'none'; }
+        }
+      }
       dbg('account switcher title disabled');
     }
   }

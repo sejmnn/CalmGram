@@ -16,7 +16,9 @@ struct ContentView: View {
                         CalmWebView(mode: .tab(tab), model: model)
                             .overlay {
                                 // Native loading screen instead of a white page.
-                                if !model.readyTabs.contains(tab) { LoadingView(background: model.pageBackground) }
+                                if !model.readyTabs.contains(tab) {
+                                    LoadingView(background: model.pageBackground, snapshot: model.snapshots[tab])
+                                }
                             }
                             .opacity(model.selectedTab == tab ? 1 : 0)
                             .allowsHitTesting(model.selectedTab == tab)
@@ -59,6 +61,7 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active: model.resumeMedia()
+            case .inactive: model.saveSnapshots()
             case .background: model.webViews.values.forEach { $0.pauseAllMediaPlayback() }
             default: break
             }
@@ -99,18 +102,45 @@ struct ContentView: View {
 
 struct LoadingView: View {
     var background: UIColor = .systemBackground
+    /// The tab as it looked last time: shown while the page loads.
+    var snapshot: UIImage? = nil
 
     var body: some View {
         ZStack {
             Color(uiColor: background)
-            VStack(spacing: 14) {
-                Image(systemName: "leaf")
-                    .font(.system(size: 34, weight: .light))
-                    .foregroundStyle(.secondary)
-                ProgressView()
+            if let snapshot {
+                Image(uiImage: snapshot)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .clipped()
+                VStack {
+                    ProgressView()
+                        .padding(10)
+                        .glassBackgroundIfAvailable()
+                        .padding(.top, 70)
+                    Spacer()
+                }
+            } else {
+                VStack(spacing: 14) {
+                    Image(systemName: "leaf")
+                        .font(.system(size: 34, weight: .light))
+                        .foregroundStyle(.secondary)
+                    ProgressView()
+                }
             }
         }
-        .transition(.opacity)
+        .transition(.opacity.animation(.easeOut(duration: 0.25)))
+    }
+}
+
+private extension View {
+    @ViewBuilder func glassBackgroundIfAvailable() -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: .circle)
+        } else {
+            self.background(.ultraThinMaterial, in: Circle())
+        }
     }
 }
 
