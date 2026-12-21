@@ -572,6 +572,31 @@
     }
   }, { capture: true, passive: true });
 
+  // ---- Chat keyboard: a quick vertical swipe on the messages closes it -------
+  (() => {
+    let sx = 0, sy = 0, st = 0, armed = false;
+    const typing = () => {
+      const a = document.activeElement;
+      return a && a !== document.body && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName));
+    };
+    document.addEventListener('touchstart', (e) => {
+      armed = false;
+      if (route !== 'thread' || e.touches.length !== 1 || !typing()) return;
+      const t = e.touches[0];
+      if (document.activeElement.contains(e.target) || (e.target.closest && e.target.closest('form, [role="textbox"]'))) return;
+      sx = t.clientX; sy = t.clientY; st = Date.now(); armed = true;
+    }, { passive: true, capture: true });
+    document.addEventListener('touchmove', (e) => {
+      if (!armed) return;
+      const t = e.touches[0], dy = t.clientY - sy, dx = t.clientX - sx;
+      if (Math.abs(dy) > 28 && Math.abs(dy) > Math.abs(dx) && Date.now() - st < 600) {
+        armed = false;
+        document.activeElement.blur();
+        dbg('keyboard closed by swipe');
+      }
+    }, { passive: true, capture: true });
+  })();
+
   // ---- Sound: never keep playing what you can't see ---------------------------
   const playing = new Set();
   // Debug: describe the full-screen viewer around a big video (reel in chat, stories).
@@ -613,6 +638,15 @@
   //  - muted videos (stories/reels preload the next one silently, sometimes
   //    with no size yet; pausing those left them black when they came up).
   const shownOnce = new WeakSet(), hiddenTicks = new WeakMap();
+  // Back in the app: forget stale "playing" state so nothing is wrongly paused,
+  // and reload media that got stuck while iOS had the audio off.
+  window.__calmResumeMedia = () => {
+    playing.clear();
+    for (const v of document.querySelectorAll('video, audio')) {
+      if (v.error || (v.networkState === 3)) { try { v.load(); } catch (_) {} }
+    }
+    dbg('media resumed');
+  };
   function pauseOrphans() {
     for (const v of playing) {
       let gone = !v.isConnected;

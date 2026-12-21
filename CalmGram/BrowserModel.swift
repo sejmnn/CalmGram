@@ -1,6 +1,7 @@
 import SwiftUI
 import Observation
 import WebKit
+import AVFoundation
 
 struct ReelItem: Identifiable, Equatable {
     let id: String
@@ -160,6 +161,16 @@ final class BrowserModel {
         if let web = webViews[.profile], (web.url?.path ?? "/") == "/" {
             web.load(URLRequest(url: rootURL(for: .profile)))
         }
+    }
+
+    /// After coming back to the app or an audio interruption (call, Siri,
+    /// another app): reactivate audio and let the visible tab play again.
+    func resumeMedia() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? session.setActive(true)
+        webViews[selectedTab]?.setAllMediaPlaybackSuspended(false)
+        webViews[selectedTab]?.evaluateJavaScript("window.__calmResumeMedia && window.__calmResumeMedia()")
     }
 
     /// Only the visible tab may play sound; ask the new tab whether it shows a viewer.

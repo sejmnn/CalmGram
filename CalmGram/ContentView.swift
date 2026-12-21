@@ -1,9 +1,11 @@
 import SwiftUI
 import WebKit
+import AVFoundation
 
 struct ContentView: View {
     @State private var model = BrowserModel()
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -50,6 +52,19 @@ struct ContentView: View {
         }
         // The system switched light/dark (only matters with "Podle systému").
         .onChange(of: colorScheme) { _, _ in model.applyAppearance() }
+        // Back in the app: sound and video must work again (iOS may have
+        // paused the audio session while we were away).
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: model.resumeMedia()
+            case .background: model.webViews.values.forEach { $0.pauseAllMediaPlayback() }
+            default: break
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            if raw == AVAudioSession.InterruptionType.ended.rawValue { model.resumeMedia() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .calmOpenNotification)) { note in
             if let thread = note.userInfo?["thread"] as? String, !thread.isEmpty,
                let url = URL(string: "https://www.instagram.com/direct/t/\(thread)/") {
