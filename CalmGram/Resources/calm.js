@@ -33,7 +33,7 @@
     'your_activity', 'lite', 'locations', 'topics', 'nametag', 'qr', 'threads', 'ar',
     'auth_platform', 'account_verification', 'archive', 'bloks', 'data', 'download', 'i',
     'invites', 'm', 'meta-verified', 'signup', 'terms', 'logout', 'saved']);
-  const TABS = new Set(['tagged', 'followers', 'following', 'saved', 'guides', 'feed']);
+  const TABS = new Set(['tagged', 'reposts', 'followers', 'following', 'saved', 'guides', 'feed']);
   const comps = (p) => p.split('/').filter(Boolean);
   const isProfile = (c) => c.length >= 1 && !RESERVED.has(c[0].toLowerCase()) &&
     (c.length === 1 || TABS.has(c[1].toLowerCase()));
@@ -134,6 +134,176 @@
     }
   }, true);
 
+  // ---- Profile tabs: swipe between Posts / Reposts / Tagged ------------------
+  // The grid follows your finger; let go past a third and it slides on to the
+  // next tab, which slides in from the other side. Empty tiles shimmer until
+  // the new pictures are there.
+  const tabState = { dir: 0, until: 0 };
+  function profileUser() {
+    const c = comps(location.pathname);
+    return MODE === 'main' && isProfile(c) && (c.length === 1 || c[1] === 'reposts' || c[1] === 'tagged' || c[1] === 'saved') ? c[0] : null;
+  }
+  function profileTabs() {
+    const user = profileUser();
+    if (!user) return [];
+    const re = new RegExp('^/' + user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/(reposts/|tagged/|saved/)?$');
+    return [...document.querySelectorAll('a[href]')]
+      .filter((a) => re.test(a.getAttribute('href')) && a.getBoundingClientRect().width > 0 && a.getBoundingClientRect().top > 60)
+      .sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left);
+  }
+  function currentTabIndex(tabs) {
+    const path = location.pathname.replace(/\/?$/, '/');
+    return tabs.findIndex((a) => a.getAttribute('href') === path);
+  }
+  // The block under the tab row that holds the grid (it doesn't contain the tabs).
+  function profilePanel(tabs) {
+    if (tabs.length < 2) return null;
+    // The row = the smallest element holding every tab link.
+    let row = tabs[0];
+    while (row && !row.contains(tabs[tabs.length - 1])) row = row.parentElement;
+    if (!row) return null;
+    const rowBottom = row.getBoundingClientRect().bottom;
+    // Walk up until there is a block below the row: that's the grid.
+    for (let el = row; el && el !== document.body; el = el.parentElement) {
+      for (let next = el.nextElementSibling; next; next = next.nextElementSibling) {
+        const r = next.getBoundingClientRect();
+        if (r.height > 60 && r.top >= rowBottom - 2) return next;
+      }
+      if (el.tagName === 'MAIN') break;
+    }
+    return null;
+  }
+  function showSkeleton(panel) {
+    hideSkeleton();
+    const r = panel ? panel.getBoundingClientRect() : null;
+    const top = (r ? r.top : 360) + window.scrollY;
+    const sk = document.createElement('div');
+    sk.className = 'calm-skeleton';
+    sk.style.top = top + 'px';
+    const w = window.innerWidth, gap = 2, tw = (w - 2 * gap) / 3;
+    for (let i = 0; i < 9; i++) {
+      const t = document.createElement('div');
+      t.style.width = tw + 'px'; t.style.height = (tw * 4 / 3) + 'px';
+      t.style.animationDelay = (i % 3) * 0.08 + Math.floor(i / 3) * 0.08 + 's';
+      sk.appendChild(t);
+    }
+    document.body.appendChild(sk);
+    requestAnimationFrame(() => sk.classList.add('on'));
+  }
+  function hideSkeleton() {
+    for (const sk of document.querySelectorAll('.calm-skeleton')) {
+      sk.classList.remove('on');
+      setTimeout(() => sk.remove(), 250);
+    }
+  }
+  function panelLoaded(panel) {
+    if (!panel) return false;
+    const imgs = [...panel.querySelectorAll('img')].filter((i) => i.getBoundingClientRect().width > 60);
+    if (imgs.length) return imgs.slice(0, 3).every((i) => i.complete && i.naturalWidth > 0);
+    // An empty tab ("no posts yet") has text and no pictures.
+    return panel.textContent.trim().length > 0 && !panel.querySelector('[role="progressbar"], svg[aria-label*="Načít"], svg[aria-label*="Load"]');
+  }
+  function goToTab(tabs, from, to) {
+    const target = tabs[to];
+    if (!target) return;
+    const dir = to > from ? 1 : -1;
+    const panel = profilePanel(tabs);
+    tabState.dir = dir; tabState.until = Date.now() + 2500;
+    if (panel) {
+      panel.style.transition = 'transform 0.22s cubic-bezier(.3,.7,.4,1), opacity 0.22s';
+      panel.style.transform = 'translateX(' + (-dir * 30) + '%)';
+      panel.style.opacity = '0';
+    }
+    showSkeleton(panel);
+    setTimeout(() => { target.__calmTabNav = true; target.click(); }, 120);
+  }
+  // After the route changed: slide the new tab's content in.
+  function enterTab() {
+    if (!tabState.dir || Date.now() > tabState.until) return;
+    const dir = tabState.dir;
+    let tries = 0;
+    const tick = () => {
+      const tabs = profileTabs(), panel = profilePanel(tabs);
+      if (panel && panelLoaded(panel)) {
+        tabState.dir = 0;
+        panel.style.transition = 'none';
+        panel.style.transform = 'translateX(' + (dir * 30) + '%)';
+        panel.style.opacity = '0';
+        panel.getBoundingClientRect();
+        panel.style.transition = 'transform 0.32s cubic-bezier(.2,.8,.3,1), opacity 0.25s';
+        panel.style.transform = '';
+        panel.style.opacity = '';
+        hideSkeleton();
+        return;
+      }
+      if (++tries < 60) setTimeout(tick, 80); else { tabState.dir = 0; hideSkeleton(); if (panel) { panel.style.transform = ''; panel.style.opacity = ''; } }
+    };
+    setTimeout(tick, 60);
+  }
+  // Tapping a tab: same slide.
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a || a.__calmTabNav) { if (a) a.__calmTabNav = false; return; }
+    const tabs = profileTabs(), to = tabs.indexOf(a), from = currentTabIndex(tabs);
+    if (profileUser()) dbg('TABS click to=' + to + ' from=' + from + ' n=' + tabs.length + ' panel=' + !!profilePanel(tabs));
+    if (to < 0 || from < 0 || to === from) return;
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    goToTab(tabs, from, to);
+  }, true);
+  // Swiping the grid.
+  const swipe = { on: false };
+  document.addEventListener('touchstart', (e) => {
+    swipe.on = false;
+    if (e.touches.length !== 1 || !profileUser()) return;
+    const t = e.touches[0];
+    if (t.clientX < 24 || t.clientX > window.innerWidth - 8) return; // edge = back swipe
+    const tabs = profileTabs(), panel = profilePanel(tabs);
+    dbg('TABS touchstart n=' + tabs.length + ' panel=' + !!panel + ' inside=' + !!(panel && panel.contains(e.target)) +
+      (panel ? ' panelTop=' + Math.round(panel.getBoundingClientRect().top) + ' h=' + Math.round(panel.getBoundingClientRect().height) : ''));
+    if (!panel || !panel.contains(e.target)) return;
+    if (e.target.closest && e.target.closest('[role="dialog"]')) return;
+    Object.assign(swipe, { on: true, x: t.clientX, y: t.clientY, t: Date.now(), mode: '', tabs, panel, from: currentTabIndex(tabs), dx: 0 });
+  }, { passive: true, capture: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!swipe.on) return;
+    const t = e.touches[0], dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
+    if (!swipe.mode) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      swipe.mode = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'h' : 'v';
+      dbg('TABS swipe mode=' + swipe.mode);
+      if (swipe.mode === 'h') swipe.panel.style.transition = 'none';
+    }
+    if (swipe.mode !== 'h') return;
+    e.preventDefault();
+    const hasNext = dx < 0 ? swipe.from < swipe.tabs.length - 1 : swipe.from > 0;
+    swipe.dx = hasNext ? dx : dx / 4; // rubber band at the ends
+    swipe.panel.style.transform = 'translateX(' + swipe.dx + 'px)';
+    swipe.panel.style.opacity = String(1 - Math.min(Math.abs(swipe.dx) / window.innerWidth, 1) * 0.5);
+  }, { passive: false, capture: true });
+  const endSwipe = () => {
+    if (!swipe.on) return;
+    swipe.on = false;
+    if (swipe.mode !== 'h') return;
+    const v = swipe.dx / Math.max(1, Date.now() - swipe.t);
+    const dir = swipe.dx < 0 ? 1 : -1, to = swipe.from + dir;
+    const go = to >= 0 && to < swipe.tabs.length && (Math.abs(swipe.dx) > window.innerWidth / 3 || Math.abs(v) > 0.5);
+    if (go) {
+      tabState.dir = dir; tabState.until = Date.now() + 2500;
+      swipe.panel.style.transition = 'transform 0.18s ease-out, opacity 0.18s';
+      swipe.panel.style.transform = 'translateX(' + (-dir * window.innerWidth) + 'px)';
+      swipe.panel.style.opacity = '0';
+      showSkeleton(swipe.panel);
+      const target = swipe.tabs[to];
+      setTimeout(() => { target.__calmTabNav = true; target.click(); }, 140);
+    } else {
+      swipe.panel.style.transition = 'transform 0.3s cubic-bezier(.2,.8,.3,1.2), opacity 0.3s';
+      swipe.panel.style.transform = '';
+      swipe.panel.style.opacity = '';
+    }
+  };
+  document.addEventListener('touchend', endSwipe, { passive: true, capture: true });
+  document.addEventListener('touchcancel', endSwipe, { passive: true, capture: true });
+
   // ---- Text patterns (English + Czech UI) ----------------------------------
   const P = {
     caughtUp: [/caught up/i, /všechno jste (už )?(viděl|zhlédl)/i, /jste v obraze/i,
@@ -173,6 +343,8 @@
       : c[0] === 'explore' ? 'explore'
       : c[0] === 'stories' ? 'stories' : 'other';
     html.classList.toggle('calm-feed', route === 'feed');
+    // In a chat the tab bar is hidden: no room kept for it under the composer.
+    html.classList.toggle('calm-thread', route === 'thread');
     resetFeedEnd();
     container = null;
     return true;
@@ -562,6 +734,20 @@
   // Debug: what the page looks like, to tune selectors without seeing it.
   function summary() {
     const q = (s) => document.querySelectorAll(s).length;
+    if (isProfile(comps(location.pathname))) {
+      const user = comps(location.pathname)[0];
+      const tabs = [...document.querySelectorAll('a[href]')].filter((a) => new RegExp('^/' + user + '/(reposts/|tagged/)?$').test(a.getAttribute('href')));
+      dbg('PROFILE tabs: ' + tabs.map((a) => { const r = a.getBoundingClientRect(); return a.getAttribute('href') + ' role=' + a.getAttribute('role') + ' sel=' + a.getAttribute('aria-selected') + ' @' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height); }).join(' | '));
+      const tile = document.querySelector('main a[href*="/p/"], main a[href*="/reel/"]');
+      const chain = [];
+      for (let el = tile, i = 0; el && el.tagName !== 'MAIN' && i < 8; el = el.parentElement, i++) {
+        const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+        chain.push(el.tagName.toLowerCase() + '{' + cs.display + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.top) + ' kids=' + el.children.length + '}');
+      }
+      dbg('PROFILE grid chain: ' + chain.join(' < '));
+      const tl = tabs[0] && tabs[0].parentElement;
+      dbg('PROFILE tablist: ' + (tl ? tl.tagName + ' role=' + tl.getAttribute('role') + ' parentRole=' + (tl.parentElement && tl.parentElement.getAttribute('role')) : '-'));
+    }
     const vids = [...document.querySelectorAll('video')].filter((v) => v.getBoundingClientRect().height > 100);
     for (const v of vids.slice(0, 2)) {
       dbg('VIDEO src=' + (v.currentSrc || v.src || '(none)').slice(0, 50) + ' sources=' + v.querySelectorAll('source').length +
@@ -589,7 +775,7 @@
   }
 
   // SPA route changes.
-  const afterRoute = () => { fullPass(); pauseOrphans(); reportChrome(); };
+  const afterRoute = () => { fullPass(); pauseOrphans(); reportChrome(); enterTab(); };
   const onRoute = () => { if (updateRoute()) requestAnimationFrame(afterRoute); };
   for (const k of ['pushState', 'replaceState']) {
     const orig = history[k];

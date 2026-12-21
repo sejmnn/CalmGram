@@ -41,7 +41,7 @@ enum NavigationGuard {
     ]
 
     /// Profile sub-pages that stay available.
-    static let profileTabs: Set<String> = ["tagged", "followers", "following", "saved", "guides", "feed"]
+    static let profileTabs: Set<String> = ["tagged", "reposts", "followers", "following", "saved", "guides", "feed"]
 
     static func pathComponents(_ url: URL?) -> [String] {
         guard let url else { return [] }

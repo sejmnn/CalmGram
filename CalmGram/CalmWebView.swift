@@ -53,6 +53,7 @@ struct CalmWebView: UIViewRepresentable {
             web.addGestureRecognizer(edge)
         }
         web.allowsLinkPreview = false
+        web.hideKeyboardAccessoryBar()
         // Exactly what Safari on iPhone sends, so Instagram serves its real mobile layout.
         web.customUserAgent = Self.userAgent
         web.isOpaque = false
@@ -300,9 +301,33 @@ struct CalmWebView: UIViewRepresentable {
             }
         }
 
+        /// Pull to refresh: instead of Instagram's white page with its logo, the
+        /// current screen stays put with a small native "refreshing" pill, and
+        /// cross-fades to the fresh page once it has content.
         @objc func pullToRefresh(_ sender: UIRefreshControl) {
+            guard let web = webView else { return }
             isPullRefresh = true
-            webView?.reload()
+            if cover == nil, let snap = web.snapshotView(afterScreenUpdates: false) {
+                snap.frame = web.bounds
+                snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                let pill = RefreshPill()
+                pill.translatesAutoresizingMaskIntoConstraints = false
+                snap.addSubview(pill)
+                NSLayoutConstraint.activate([
+                    pill.centerXAnchor.constraint(equalTo: snap.centerXAnchor),
+                    pill.topAnchor.constraint(equalTo: snap.topAnchor, constant: 64),
+                ])
+                pill.alpha = 0
+                pill.transform = CGAffineTransform(translationX: 0, y: -20).scaledBy(x: 0.9, y: 0.9)
+                web.addSubview(snap)
+                cover = snap
+                UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0) {
+                    pill.alpha = 1; pill.transform = .identity
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.removeCover() }
+            }
+            sender.endRefreshing()
+            web.reload()
         }
 
         // MARK: Cover full page loads with the previous screen
@@ -324,7 +349,11 @@ struct CalmWebView: UIViewRepresentable {
         private func removeCover() {
             guard let c = cover else { return }
             cover = nil
-            UIView.animate(withDuration: 0.12, animations: { c.alpha = 0 }) { _ in c.removeFromSuperview() }
+            let slow = isPullRefresh
+            isPullRefresh = false
+            UIView.animate(withDuration: slow ? 0.3 : 0.12, delay: 0, options: [.curveEaseOut]) {
+                c.alpha = 0
+            } completion: { _ in c.removeFromSuperview() }
         }
 
         // MARK: WKNavigationDelegate
@@ -351,12 +380,11 @@ struct CalmWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             webView.scrollView.refreshControl?.endRefreshing()
-            isPullRefresh = false
             if let tab = mode.tab {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.model.readyTabs.insert(tab) }
             }
             // Fallback if the page never reports "ready".
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.removeCover() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (isPullRefresh ? 4 : 0.8)) { [weak self] in self?.removeCover() }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -435,7 +463,12 @@ struct CalmWebView: UIViewRepresentable {
                     model.showsTabBar = body["bar"] as? Bool ?? true
                 }
             case "ready":
-                removeCover()
+                // After a pull-to-refresh, give the fresh page a beat to paint.
+                if isPullRefresh {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.removeCover() }
+                } else {
+                    removeCover()
+                }
                 if let tab = mode.tab { model.readyTabs.insert(tab) }
             case "openReel":
                 if mode.tab != nil, let id = body["id"] as? String { model.openReel(id: id) }
@@ -466,5 +499,64 @@ private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+/// The small glass "refreshing" pill shown over the old screen while it reloads.
+final class RefreshPill: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+        blur.translatesAutoresizingMaskIntoConstraints = false
+        blur.layer.cornerRadius = 18
+        blur.clipsToBounds = true
+        addSubview(blur)
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        let label = UILabel()
+        label.text = "Načítám nové"
+        label.font = .systemFont(ofSize: 14, weight: .semibold)
+        label.textColor = .label
+        let stack = UIStackView(arrangedSubviews: [spinner, label])
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        blur.contentView.addSubview(stack)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.15
+        layer.shadowRadius = 10
+        layer.shadowOffset = CGSize(width: 0, height: 4)
+        NSLayoutConstraint.activate([
+            blur.leadingAnchor.constraint(equalTo: leadingAnchor), blur.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blur.topAnchor.constraint(equalTo: topAnchor), blur.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -8),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+// MARK: - No form bar above the keyboard
+
+extension WKWebView {
+    /// WebKit puts a "˄ ˅ ✓" form bar above the keyboard; apps don't have one.
+    /// The view that owns the keyboard gets a subclass whose accessory view is nil.
+    func hideKeyboardAccessoryBar() {
+        guard let content = scrollView.subviews.first(where: { String(describing: type(of: $0)).hasPrefix("WKContent") }),
+              let base = object_getClass(content) else { return }
+        let name = "CalmNoAccessory_" + NSStringFromClass(base)
+        var subclass: AnyClass? = NSClassFromString(name)
+        if subclass == nil, let made = objc_allocateClassPair(base, name, 0) {
+            let block: @convention(block) (AnyObject) -> UIView? = { _ in nil }
+            let imp = imp_implementationWithBlock(block)
+            let sel = #selector(getter: UIResponder.inputAccessoryView)
+            if let method = class_getInstanceMethod(UIView.self, sel) {
+                class_addMethod(made, sel, imp, method_getTypeEncoding(method))
+            }
+            objc_registerClassPair(made)
+            subclass = made
+        }
+        if let subclass { object_setClass(content, subclass) }
     }
 }
