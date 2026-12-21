@@ -314,6 +314,9 @@
       /^navrženo pro vás$/i, /^doporučeno pro vás$/i, /^suggested$/i, /^navrhované$/i],
     sponsored: [/^sponsored$/i, /^sponzorováno$/i, /^reklama$/i],
     morePosts: [/^more posts from/i, /^další příspěvky/i, /^more reels/i, /^další reels/i],
+    // Accounts are switched from CalmGram's own menu (long-press Profile).
+    accounts: [/^přepnout účty?$/i, /^switch accounts?$/i, /^přidat účet$/i, /^add account$/i,
+      /^odhlásit se ze všech účtů$/i, /^log out of all accounts$/i],
     appearance: [/^přepnout vzhled$/i, /^switch appearance$/i, /^vzhled$/i, /^appearance$/i],
     openApp: [/^open app$/i, /^otevřít aplikaci$/i, /^use the app$/i, /^použít aplikaci$/i,
       /^get the app$/i, /^stáhnout aplikaci$/i, /^open instagram$/i, /^otevřít instagram$/i],
@@ -712,6 +715,9 @@
       if (matches(P.appearance, t) && !el.closest('h1, h2, header')) {
         hide(el.closest('a, button, [role="button"], [role="link"], [role="menuitem"]') || el); continue;
       }
+      if (matches(P.accounts, t) && !el.closest('h1, h2') && !location.pathname.startsWith('/accounts/login')) {
+        hide(el.closest('a, button, [role="button"], [role="link"], [role="menuitem"]') || el); continue;
+      }
       if (matches(P.openApp, t)) { hide(el.closest('a, button, [role="button"]') || el); continue; }
 
       if (route === 'feed' && cont) {
@@ -761,9 +767,28 @@
     }
   }
 
+  // Own profile: the "username ˅" title opens Instagram's account switcher.
+  // CalmGram switches accounts itself, so the title is plain text here.
+  function hideAccountSwitcher() {
+    const c = comps(location.pathname);
+    if (c.length !== 1 || !isProfile(c)) return;
+    const user = c[0].toLowerCase();
+    for (const el of document.querySelectorAll('button, [role="button"], a')) {
+      if (el.dataset.calmNoSwitch) continue;
+      if ((el.textContent || '').trim().toLowerCase() !== user || !el.querySelector('svg')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.top > 120 || r.width === 0) continue;
+      el.dataset.calmNoSwitch = '1';
+      el.style.pointerEvents = 'none';
+      for (const svg of el.querySelectorAll('svg')) svg.classList.add('calm-hidden');
+      dbg('account switcher title disabled');
+    }
+  }
+
   function fullPass() {
     processNode(document.body);
     hideRootBack();
+    hideAccountSwitcher();
     maskAfterCutoff();
     placeEndCard();
     hideBottomChrome();
@@ -835,7 +860,7 @@
     if (!chromeQueued) {
       // Layout-reading work, at most a few times per second.
       chromeQueued = true;
-      setTimeout(() => { chromeQueued = false; reportChrome(); hideBottomChrome(); hideRootBack(); }, 250);
+      setTimeout(() => { chromeQueued = false; reportChrome(); hideBottomChrome(); hideRootBack(); hideAccountSwitcher(); }, 250);
     }
   }).observe(html, { childList: true, subtree: true });
 

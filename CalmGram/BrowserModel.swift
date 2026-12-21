@@ -233,8 +233,16 @@ final class BrowserModel {
 
     func learnUsername(_ name: String) {
         guard name != username, let i = accounts.firstIndex(where: { $0.id == currentAccountID }) else { return }
+        let justLoggedIn = accounts[i].username == nil
         accounts[i].username = name
         saveAccounts()
+        // Just logged in: the other tabs are still on the login page.
+        if justLoggedIn {
+            for (tab, web) in webViews where tab != selectedTab || (web.url?.path ?? "").hasPrefix("/accounts") {
+                web.load(URLRequest(url: rootURL(for: tab)))
+            }
+            return
+        }
         // The profile tab was opened before we knew who you are: show your profile now.
         if let web = webViews[.profile], (web.url?.path ?? "/") == "/" {
             web.load(URLRequest(url: rootURL(for: .profile)))
