@@ -33,7 +33,7 @@ struct ContentView: View {
         .background(model.immersive ? Color.black : Color(uiColor: .systemBackground))
         .animation(.easeInOut(duration: 0.25), value: model.immersive)
         // Status bar stays, just light on the black of a viewer.
-        .preferredColorScheme(model.immersive ? .dark : nil)
+        .preferredColorScheme(model.immersive ? .dark : model.appearance.scheme)
         .animation(.easeOut(duration: 0.2), value: model.showsTabBar)
         // The keyboard covers the tab bar instead of pushing it up.
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -118,6 +118,16 @@ struct TabBar: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    // Long-press the profile tab: appearance.
+                    if tab == .profile {
+                        Picker("Vzhled", selection: Binding(get: { model.appearance }, set: { model.appearance = $0 })) {
+                            ForEach(Appearance.allCases) { a in
+                                Label(a.title, systemImage: a.icon).tag(a)
+                            }
+                        }
+                    }
+                }
                 .sensoryFeedback(.selection, trigger: selected)
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])

@@ -18,6 +18,7 @@ Your feed, stories, chats and profiles — without Reels, Explore or endless scr
   on to other reels.
 - **Stories, Notes, chat** (photos, videos, voice messages, reactions), **search for accounts**,
   any **profile** with posts, highlights and tagged posts, **account switching**.
+- **Dark mode:** follows the system, or long‑press the profile tab to pick Light or Dark.
 - Native shell: a floating Liquid Glass tab bar (iOS 26+), four tabs that stay loaded so
   switching is instant, flash‑free swipe‑back, no web "open the app" banners.
 

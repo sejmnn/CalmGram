@@ -43,6 +43,10 @@ final class BrowserModel {
     }
     /// A story or reel viewer is open: black, no tab bar, no status bar.
     var immersive = false
+    /// Light, dark or follow the system. Instagram's page follows it too.
+    var appearance: Appearance = Appearance(rawValue: UserDefaults.standard.string(forKey: "calm.appearance") ?? "") ?? .system {
+        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "calm.appearance") }
+    }
     /// The tab bar hides inside a chat thread and in viewers, like the real app.
     var showsTabBar = true
     /// Tabs whose page has drawn real content at least once.
@@ -120,7 +124,7 @@ final class BrowserModel {
     func setImmersive(_ on: Bool) {
         guard on != immersive else { return }
         if on {
-            let style = UIScreen.main.traitCollection.userInterfaceStyle
+            let style = appearance.style ?? UIScreen.main.traitCollection.userInterfaceStyle
             webViews.values.forEach { $0.overrideUserInterfaceStyle = style }
             immersive = true
         } else {
@@ -175,6 +179,43 @@ struct ToastView: View {
                 .background(.thinMaterial, in: Capsule())
                 .padding(.top, 8)
                 .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+}
+
+enum Appearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: "Podle systému"
+        case .light: "Světlý"
+        case .dark: "Tmavý"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon"
+        }
+    }
+
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    var style: UIUserInterfaceStyle? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
         }
     }
 }
