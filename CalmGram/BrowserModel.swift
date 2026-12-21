@@ -45,7 +45,51 @@ final class BrowserModel {
     var immersive = false
     /// Light, dark or follow the system. Instagram's page follows it too.
     var appearance: Appearance = Appearance(rawValue: UserDefaults.standard.string(forKey: "calm.appearance") ?? "") ?? .system {
-        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "calm.appearance") }
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: "calm.appearance")
+            applyAppearance()
+        }
+    }
+
+    // Instagram's own background colors, as the page reports them.
+    private(set) var bgLight = BrowserModel.storedColor("calm.bg.light") ?? .white
+    private(set) var bgDark = BrowserModel.storedColor("calm.bg.dark") ?? UIColor(red: 12/255, green: 16/255, blue: 20/255, alpha: 1)
+
+    /// Instagram's background, for light or dark as the view's traits say.
+    var pageBackground: UIColor {
+        let light = bgLight, dark = bgDark
+        return UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+    }
+
+    func learnBackground(_ css: String, dark: Bool) {
+        let nums = css.split(whereSeparator: { !"0123456789.".contains($0) }).compactMap { Double($0) }
+        guard nums.count >= 3 else { return }
+        let color = UIColor(red: nums[0]/255, green: nums[1]/255, blue: nums[2]/255, alpha: 1)
+        let key = dark ? "calm.bg.dark" : "calm.bg.light"
+        guard color != (dark ? bgDark : bgLight) else { return }
+        if dark { bgDark = color } else { bgLight = color }
+        UserDefaults.standard.set([nums[0], nums[1], nums[2]], forKey: key)
+        let bg = pageBackground
+        webViews.values.forEach { $0.backgroundColor = bg; $0.scrollView.backgroundColor = bg }
+    }
+
+    private static func storedColor(_ key: String) -> UIColor? {
+        guard let n = UserDefaults.standard.array(forKey: key) as? [Double], n.count == 3 else { return nil }
+        return UIColor(red: n[0]/255, green: n[1]/255, blue: n[2]/255, alpha: 1)
+    }
+
+    /// Whether pages should be dark right now (setting, or the system's).
+    var effectiveDark: Bool {
+        appearance == .dark || (appearance == .system && UIScreen.main.traitCollection.userInterfaceStyle == .dark)
+    }
+
+    /// Recolors every page in place: no reload, no white flash.
+    func applyAppearance() {
+        let dark = effectiveDark
+        for (tab, web) in webViews {
+            CalmWebView.installScripts(web.configuration.userContentController, mode: .tab(tab), dark: dark)
+            web.evaluateJavaScript("window.__calmSetDark && window.__calmSetDark(\(dark))")
+        }
     }
     /// The tab bar hides inside a chat thread and in viewers, like the real app.
     var showsTabBar = true

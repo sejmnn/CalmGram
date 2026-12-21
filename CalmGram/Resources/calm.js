@@ -116,6 +116,7 @@
       /^navrženo pro vás$/i, /^doporučeno pro vás$/i, /^suggested$/i, /^navrhované$/i],
     sponsored: [/^sponsored$/i, /^sponzorováno$/i, /^reklama$/i],
     morePosts: [/^more posts from/i, /^další příspěvky/i, /^more reels/i, /^další reels/i],
+    appearance: [/^přepnout vzhled$/i, /^switch appearance$/i, /^vzhled$/i, /^appearance$/i],
     openApp: [/^open app$/i, /^otevřít aplikaci$/i, /^use the app$/i, /^použít aplikaci$/i,
       /^get the app$/i, /^stáhnout aplikaci$/i, /^open instagram$/i, /^otevřít instagram$/i],
   };
@@ -469,6 +470,9 @@
       const el = n.parentElement;
       if (!el) continue;
 
+      if (matches(P.appearance, t) && !el.closest('h1, h2, header')) {
+        hide(el.closest('a, button, [role="button"], [role="link"], [role="menuitem"]') || el); continue;
+      }
       if (matches(P.openApp, t)) { hide(el.closest('a, button, [role="button"]') || el); continue; }
 
       if (route === 'feed' && cont) {
@@ -563,7 +567,25 @@
     }
   }).observe(html, { childList: true, subtree: true });
 
-  setInterval(() => { if (playing.size) pauseOrphans(); if (pagers.size || immersive) reportChrome(); }, 1000);
+  // The app paints its own surfaces (status bar area, loading screen) in
+  // exactly Instagram's background color, so there is no visible seam.
+  let lastBg = '';
+  function reportBg() {
+    for (const el of [document.body, html]) {
+      const c = el && getComputedStyle(el).backgroundColor;
+      if (c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') {
+        const key = c + '/' + !!window.__calmDark;
+        if (key !== lastBg) { lastBg = key; post({ type: 'bg', color: c, dark: !!window.__calmDark }); }
+        return;
+      }
+    }
+  }
+  if (window.__calmSetDark) {
+    const set = window.__calmSetDark;
+    window.__calmSetDark = (on) => { set(on); requestAnimationFrame(reportBg); };
+  }
+  setTimeout(reportBg, 300);
+  setInterval(() => { if (playing.size) pauseOrphans(); if (pagers.size || immersive) reportChrome(); reportBg(); }, 1000);
 
   updateRoute();
   fullPass();

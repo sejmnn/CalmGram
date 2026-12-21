@@ -39,10 +39,7 @@ struct CalmWebView: UIViewRepresentable {
 
         let ucc = config.userContentController
         ucc.add(WeakScriptHandler(coordinator), name: "calm")
-        ucc.addUserScript(WKUserScript(source: Self.bootstrapScript(mode: mode),
-                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        ucc.addUserScript(WKUserScript(source: Self.resource("calm", "js"),
-                                       injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        Self.installScripts(ucc, mode: mode, dark: model.effectiveDark)
 
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = coordinator
@@ -59,8 +56,8 @@ struct CalmWebView: UIViewRepresentable {
         // Exactly what Safari on iPhone sends, so Instagram serves its real mobile layout.
         web.customUserAgent = Self.userAgent
         web.isOpaque = false
-        web.backgroundColor = .systemBackground
-        web.scrollView.backgroundColor = .systemBackground
+        web.backgroundColor = model.pageBackground
+        web.scrollView.backgroundColor = model.pageBackground
         #if DEBUG
         if #available(iOS 16.4, *) { web.isInspectable = true }
         #endif
@@ -99,6 +96,16 @@ struct CalmWebView: UIViewRepresentable {
         return text
     }
 
+    /// (Re)installs the page scripts. Called again when the appearance changes,
+    /// so the next full page load starts in the right colors.
+    static func installScripts(_ ucc: WKUserContentController, mode: WebMode, dark: Bool) {
+        ucc.removeAllUserScripts()
+        ucc.addUserScript(WKUserScript(source: bootstrapScript(mode: mode, dark: dark),
+                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        ucc.addUserScript(WKUserScript(source: resource("calm", "js"),
+                                       injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+    }
+
     private static func jsString(_ s: String) -> String {
         let data = (try? JSONEncoder().encode(s)) ?? Data("\"\"".utf8)
         return String(decoding: data, as: UTF8.self)
@@ -111,7 +118,7 @@ struct CalmWebView: UIViewRepresentable {
     private static let isDebug = "false"
     #endif
 
-    static func bootstrapScript(mode: WebMode) -> String {
+    static func bootstrapScript(mode: WebMode, dark: Bool) -> String {
         let modeName: String, tabName: String, reelID: String
         switch mode {
         case .tab(let tab): modeName = "main"; tabName = jsString(tab.rawValue); reelID = "null"
@@ -127,6 +134,23 @@ struct CalmWebView: UIViewRepresentable {
             try { window.webkit.messageHandlers.calm.postMessage({type: 'log', m: 'JS error: ' + e.message + ' @' + (e.filename || '') + ':' + e.lineno}); } catch (_) {}
           });
         }
+        // The app decides light or dark, not Instagram's own setting: its colors
+        // hang on one class on <html>, so we set that class and keep it set.
+        (function () {
+          window.__calmDark = \(dark);
+          function apply() {
+            var h = document.documentElement; if (!h) return;
+            var want = window.__calmDark ? '__fb-dark-mode' : '__fb-light-mode';
+            var other = window.__calmDark ? '__fb-light-mode' : '__fb-dark-mode';
+            if (h.classList.contains(other)) h.classList.remove(other);
+            if (!h.classList.contains(want)) h.classList.add(want);
+            var cs = window.__calmDark ? 'dark' : 'light';
+            if (h.style.colorScheme !== cs) h.style.colorScheme = cs;
+          }
+          window.__calmSetDark = function (on) { window.__calmDark = !!on; apply(); };
+          apply();
+          new MutationObserver(apply).observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
+        })();
         (function () {
           var s = document.createElement('style');
           s.id = 'calm-style';
@@ -421,6 +445,10 @@ struct CalmWebView: UIViewRepresentable {
                 guard mode.tab != nil, let raw = body["tab"] as? String, let tab = AppTab(rawValue: raw) else { return }
                 let url = (body["href"] as? String).flatMap { URL(string: $0, relativeTo: NavigationGuard.home)?.absoluteURL }
                 model.open(url, in: tab)
+            case "bg":
+                if let color = body["color"] as? String, let dark = body["dark"] as? Bool {
+                    model.learnBackground(color, dark: dark)
+                }
             case "username":
                 if let name = body["name"] as? String, !name.isEmpty { model.learnUsername(name) }
             default:

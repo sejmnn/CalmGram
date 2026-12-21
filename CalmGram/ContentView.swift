@@ -3,6 +3,7 @@ import WebKit
 
 struct ContentView: View {
     @State private var model = BrowserModel()
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -13,7 +14,7 @@ struct ContentView: View {
                         CalmWebView(mode: .tab(tab), model: model)
                             .overlay {
                                 // Native loading screen instead of a white page.
-                                if !model.readyTabs.contains(tab) { LoadingView() }
+                                if !model.readyTabs.contains(tab) { LoadingView(background: model.pageBackground) }
                             }
                             .opacity(model.selectedTab == tab ? 1 : 0)
                             .allowsHitTesting(model.selectedTab == tab)
@@ -30,7 +31,7 @@ struct ContentView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
             }
         }
-        .background(model.immersive ? Color.black : Color(uiColor: .systemBackground))
+        .background(model.immersive ? Color.black : Color(uiColor: model.pageBackground))
         .animation(.easeInOut(duration: 0.25), value: model.immersive)
         // Status bar stays, just light on the black of a viewer.
         .preferredColorScheme(model.immersive ? .dark : model.appearance.scheme)
@@ -47,6 +48,8 @@ struct ContentView: View {
             // The reel sheet is the only thing playing while it is open.
             if reel != nil { model.webViews.values.forEach { $0.pauseAllMediaPlayback() } }
         }
+        // The system switched light/dark (only matters with "Podle systému").
+        .onChange(of: colorScheme) { _, _ in model.applyAppearance() }
         .onReceive(NotificationCenter.default.publisher(for: .calmOpenNotification)) { note in
             if let thread = note.userInfo?["thread"] as? String, !thread.isEmpty,
                let url = URL(string: "https://www.instagram.com/direct/t/\(thread)/") {
@@ -78,9 +81,11 @@ struct ContentView: View {
 }
 
 struct LoadingView: View {
+    var background: UIColor = .systemBackground
+
     var body: some View {
         ZStack {
-            Color(uiColor: .systemBackground)
+            Color(uiColor: background)
             VStack(spacing: 14) {
                 Image(systemName: "leaf")
                     .font(.system(size: 34, weight: .light))
@@ -160,7 +165,7 @@ struct ReelSheet: View {
 
     var body: some View {
         CalmWebView(mode: .reel(id: item.id), model: model)
-            .background(Color(uiColor: .systemBackground))
+            .background(Color(uiColor: model.pageBackground))
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack {
                     Button {
@@ -180,7 +185,7 @@ struct ReelSheet: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Color(uiColor: .systemBackground))
+                .background(Color(uiColor: model.pageBackground))
             }
             .overlay(alignment: .top) { ToastView(text: model.toastText).padding(.top, 50) }
             .animation(.spring(duration: 0.3), value: model.toastText)
