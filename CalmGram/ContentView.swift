@@ -23,6 +23,8 @@ struct ContentView: View {
                     }
                 }
             }
+            // A new account = new web views with that account's cookies.
+            .id(model.session)
             // Content runs under the floating bar (calm.css pads the page for it).
             .ignoresSafeArea(.container, edges: .bottom)
             .overlay(alignment: .top) { ToastView(text: model.toastText) }
@@ -76,7 +78,7 @@ struct ContentView: View {
                 model.open(url, in: .home)
             }
         }
-        .task {
+        .task(id: model.session) {
             #if DEBUG
             // Lets a test run start on a given tab: CALM_START_TAB=profile
             if let raw = ProcessInfo.processInfo.environment["CALM_START_TAB"], let tab = AppTab(rawValue: raw) {
@@ -141,10 +143,45 @@ struct TabBar: View {
                 .contextMenu {
                     // Long-press the profile tab: appearance.
                     if tab == .profile {
-                        Picker("Vzhled", selection: Binding(get: { model.appearance }, set: { model.appearance = $0 })) {
-                            ForEach(Appearance.allCases) { a in
-                                Label(a.title, systemImage: a.icon).tag(a)
+                        Section("Účty") {
+                            ForEach(model.accounts) { account in
+                                Button {
+                                    model.switchAccount(to: account.id)
+                                } label: {
+                                    if account.id == model.currentAccountID {
+                                        Label(account.title, systemImage: "checkmark")
+                                    } else {
+                                        Text(account.title)
+                                    }
+                                }
                             }
+                            Button {
+                                model.addAccount()
+                            } label: {
+                                Label("Přidat účet", systemImage: "person.badge.plus")
+                            }
+                            let others = model.accounts.filter { $0.id != model.currentAccountID }
+                            if !others.isEmpty {
+                                Menu {
+                                    ForEach(others) { account in
+                                        Button(role: .destructive) {
+                                            model.removeAccount(account.id)
+                                        } label: {
+                                            Text(account.title)
+                                        }
+                                    }
+                                } label: {
+                                    Label("Odebrat účet", systemImage: "person.badge.minus")
+                                }
+                            }
+                        }
+                        Section {
+                            Picker("Vzhled", selection: Binding(get: { model.appearance }, set: { model.appearance = $0 })) {
+                                ForEach(Appearance.allCases) { a in
+                                    Label(a.title, systemImage: a.icon).tag(a)
+                                }
+                            }
+                            .pickerStyle(.menu)
                         }
                     }
                 }

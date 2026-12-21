@@ -33,7 +33,7 @@ struct CalmWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let coordinator = context.coordinator
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default() // stay logged in, shared by every tab
+        config.websiteDataStore = .default() // stay logged in, shared by every tab (accounts swap cookies)
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
 
@@ -81,7 +81,7 @@ struct CalmWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-        if let tab = coordinator.mode.tab { coordinator.model.webViews[tab] = nil }
+        if let tab = coordinator.mode.tab, coordinator.model.webViews[tab] === uiView { coordinator.model.webViews[tab] = nil }
         // Closing the reel sheet must silence it right away.
         uiView.pauseAllMediaPlayback()
         uiView.stopLoading()
@@ -195,8 +195,15 @@ struct CalmWebView: UIViewRepresentable {
             // Home is always the Following feed, never the "For you" mix.
             if mode == .tab(.home), NavigationGuard.isInstagramHost(new.host), new.path == "/" || new.path.isEmpty,
                !(new.query ?? "").contains("variant=following") {
-                webView?.load(URLRequest(url: NavigationGuard.followingFeed))
-                return
+                // Logged out, Instagram keeps returning to "/": don't loop, let it show the login.
+                let now = Date()
+                if now.timeIntervalSince(lastHomeForce) > 5 { homeForces = 0 }
+                lastHomeForce = now
+                homeForces += 1
+                if homeForces <= 2 {
+                    webView?.load(URLRequest(url: NavigationGuard.followingFeed))
+                    return
+                }
             }
             // Outside the chat (the inbox's "<" leads to the feed): go home
             // instead, and put the messages tab back on the inbox.
@@ -262,6 +269,8 @@ struct CalmWebView: UIViewRepresentable {
         /// The current page as a picture slides right; underneath, the web view
         /// has already gone back, so what you reveal is the real previous page.
         private var swipeSnap: UIView?
+        private var homeForces = 0
+        private var lastHomeForce = Date.distantPast
 
         @objc func edgeSwipe(_ g: UIScreenEdgePanGestureRecognizer) {
             guard let web = webView else { return }
@@ -400,6 +409,7 @@ struct CalmWebView: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            print("CALM[native] web process terminated, url=\(webView.url?.absoluteString ?? "nil")")
             webView.reload()
         }
 

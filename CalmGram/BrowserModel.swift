@@ -98,7 +98,80 @@ final class BrowserModel {
     var readyTabs: Set<AppTab> = []
     /// Tabs whose web view exists. Others are created on first visit.
     var loadedTabs: Set<AppTab> = [.home]
-    private(set) var username: String? = UserDefaults.standard.string(forKey: "calm.username")
+
+    // MARK: Accounts
+    // Every account keeps its own Instagram login cookies (in the Keychain).
+    // Switching swaps them in the shared cookie store, so each account stays
+    // logged in and changing accounts needs no password.
+
+    struct Account: Codable, Identifiable, Equatable {
+        var id: String
+        var username: String?
+        var title: String { username ?? "Nový účet" }
+    }
+
+    private(set) var accounts: [Account] = BrowserModel.loadAccounts()
+    private(set) var currentAccountID: String = UserDefaults.standard.string(forKey: "calm.account") ?? "default"
+    /// Changes on every account switch: the web views are rebuilt.
+    private(set) var session = 0
+    var username: String? { accounts.first { $0.id == currentAccountID }?.username }
+    @ObservationIgnored private var switching = false
+
+    private static func loadAccounts() -> [Account] {
+        if let data = UserDefaults.standard.data(forKey: "calm.accounts"),
+           let list = try? JSONDecoder().decode([Account].self, from: data), !list.isEmpty {
+            return list
+        }
+        return [Account(id: "default", username: UserDefaults.standard.string(forKey: "calm.username"))]
+    }
+
+    private func saveAccounts() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(accounts), forKey: "calm.accounts")
+        UserDefaults.standard.set(currentAccountID, forKey: "calm.account")
+    }
+
+    func switchAccount(to id: String) {
+        guard id != currentAccountID, !switching, accounts.contains(where: { $0.id == id }) else { return }
+        switching = true
+        let from = currentAccountID
+        Task { @MainActor in
+            await CookieVault.swap(saveAs: from, restore: id)
+            currentAccountID = id
+            saveAccounts()
+            rebuildWebViews()
+            switching = false
+            showToast(username.map { "Účet \($0)" } ?? "Přihlas se k novému účtu")
+        }
+    }
+
+    /// No cookies: Instagram shows its login page.
+    func addAccount() {
+        guard !switching else { return }
+        let account = Account(id: UUID().uuidString, username: nil)
+        accounts.append(account)
+        switchAccount(to: account.id)
+    }
+
+    /// Forgets another account (logs it out on this phone).
+    func removeAccount(_ id: String) {
+        guard id != currentAccountID, let index = accounts.firstIndex(where: { $0.id == id }) else { return }
+        accounts.remove(at: index)
+        saveAccounts()
+        CookieVault.delete(id)
+    }
+
+    private func rebuildWebViews() {
+        webViews.values.forEach { $0.pauseAllMediaPlayback(); $0.stopLoading() }
+        webViews.removeAll()
+        pendingURL.removeAll()
+        reel = nil
+        readyTabs = []
+        loadedTabs = [.home]
+        selectedTab = .home
+        setImmersive(false)
+        showsTabBar = true
+        session += 1
+    }
 
     @ObservationIgnored var webViews: [AppTab: WKWebView] = [:]
     @ObservationIgnored private var pendingURL: [AppTab: URL] = [:]
@@ -107,7 +180,12 @@ final class BrowserModel {
     func rootURL(for tab: AppTab) -> URL {
         let base = "https://www.instagram.com"
         switch tab {
-        case .home: return NavigationGuard.followingFeed
+        case .home:
+            // A freshly added account starts at the login page.
+            if username == nil, currentAccountID != "default" {
+                return URL(string: base + "/accounts/login/")!
+            }
+            return NavigationGuard.followingFeed
         case .search: return NavigationGuard.search
         case .messages: return URL(string: base + "/direct/inbox/")!
         case .profile:
@@ -154,9 +232,9 @@ final class BrowserModel {
     }
 
     func learnUsername(_ name: String) {
-        guard name != username else { return }
-        username = name
-        UserDefaults.standard.set(name, forKey: "calm.username")
+        guard name != username, let i = accounts.firstIndex(where: { $0.id == currentAccountID }) else { return }
+        accounts[i].username = name
+        saveAccounts()
         // The profile tab was opened before we knew who you are: show your profile now.
         if let web = webViews[.profile], (web.url?.path ?? "/") == "/" {
             web.load(URLRequest(url: rootURL(for: .profile)))
@@ -272,5 +350,78 @@ enum Appearance: String, CaseIterable, Identifiable {
         case .light: .light
         case .dark: .dark
         }
+    }
+}
+
+// MARK: - Saved logins
+
+/// Instagram/Facebook cookies of each account, kept in the Keychain.
+enum CookieVault {
+    private static let service = "com.simon.calmgram.cookies"
+
+    private static func isLogin(_ c: HTTPCookie) -> Bool {
+        let d = c.domain.lowercased()
+        return d.hasSuffix("instagram.com") || d.hasSuffix("facebook.com")
+    }
+
+    @MainActor
+    static func swap(saveAs from: String, restore to: String) async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let current = await store.allCookies().filter(isLogin)
+        save(current, for: from)
+        for c in current { await store.deleteCookie(c) }
+        for c in load(to) { await store.setCookie(c) }
+    }
+
+    private static func save(_ cookies: [HTTPCookie], for id: String) {
+        let props = cookies.compactMap { c -> [String: Any]? in
+            guard var p = c.properties else { return nil }
+            // Dates and URLs as plain values for the plist.
+            for (k, v) in p {
+                if let d = v as? Date { p[k] = d.timeIntervalSince1970 } else if let u = v as? URL { p[k] = u.absoluteString }
+            }
+            var out: [String: Any] = [:]
+            for (k, v) in p { out[k.rawValue] = v }
+            return out
+        }
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: props, format: .binary, options: 0) else { return }
+        delete(id)
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: id,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: data,
+        ]
+        SecItemAdd(item as CFDictionary, nil)
+    }
+
+    private static func load(_ id: String) -> [HTTPCookie] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: id,
+            kSecReturnData as String: true,
+        ]
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data,
+              let list = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [[String: Any]] else { return [] }
+        return list.compactMap { raw in
+            var p: [HTTPCookiePropertyKey: Any] = [:]
+            for (k, v) in raw {
+                let key = HTTPCookiePropertyKey(k)
+                if key == .expires, let t = v as? Double { p[key] = Date(timeIntervalSince1970: t) } else { p[key] = v }
+            }
+            return HTTPCookie(properties: p)
+        }
+    }
+
+    static func delete(_ id: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: id,
+        ]
+        SecItemDelete(query as CFDictionary)
     }
 }
