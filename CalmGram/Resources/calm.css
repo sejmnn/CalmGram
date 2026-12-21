@@ -1,0 +1,112 @@
+/* CalmGram: injected at document start. Text-based hiding (ads, suggestions,
+   "open app" banners, end of feed) lives in calm.js, because Instagram's
+   class names are obfuscated and change often. */
+
+/* Reels tab in the bottom bar, the Reels tab on profiles, reel audio pages */
+a[href="/reels/"],
+a[href$="/reels/"],
+a[href*="/reels/audio/"],
+a[href$="/clips/"] {
+  display: none !important;
+}
+
+/* Outside the feed: removed from layout */
+.calm-hidden {
+  display: none !important;
+}
+
+/* Inside the feed, Instagram's virtual list measures every item, so hidden
+   posts keep their size: the content goes invisible and a label shows. */
+.calm-masked,
+html.calm-feed main article:has(a[href*="/reel/"]),
+html.calm-feed main article:has(a[href*="/reels/"]) {
+  position: relative !important;
+  max-height: 44px !important;
+  overflow: hidden !important;
+}
+.calm-masked > *,
+html.calm-feed main article:has(a[href*="/reel/"]) > *,
+html.calm-feed main article:has(a[href*="/reels/"]) > * {
+  visibility: hidden !important;
+}
+.calm-masked::after,
+html.calm-feed main article:has(a[href*="/reel/"])::after,
+html.calm-feed main article:has(a[href*="/reels/"])::after {
+  content: attr(data-calm-label);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: 600 14px -apple-system, system-ui, sans-serif;
+  opacity: 0.45;
+  pointer-events: none;
+}
+html.calm-feed main article:has(a[href*="/reel/"]):not([data-calm-label])::after,
+html.calm-feed main article:has(a[href*="/reels/"]):not([data-calm-label])::after {
+  content: "Reel skrytý 🙂";
+}
+
+/* Room for the app's floating tab bar at the end of every page. Always on
+   (never toggled), so showing/hiding the bar doesn't relayout the page. */
+html:not(.calm-reel) body {
+  padding-bottom: 72px !important;
+}
+
+/* Everything below the end-of-feed card */
+.calm-after {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+html.calm-ended,
+html.calm-ended body {
+  overscroll-behavior-y: none;
+}
+
+/* End-of-feed card: an overlay, never inside Instagram's own list */
+.calm-end {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  z-index: 5;
+  padding: 28px 20px;
+  border-radius: 16px;
+  text-align: center;
+  font-family: -apple-system, system-ui, sans-serif;
+  background: rgb(var(--ig-primary-background, 255, 255, 255));
+  color: rgb(var(--ig-primary-text, 0, 0, 0));
+  border: 1px solid rgba(128, 128, 128, 0.35);
+}
+@media (prefers-color-scheme: dark) {
+  .calm-end { background: #000; color: #fff; }
+}
+.calm-end .calm-end-emoji { font-size: 40px; line-height: 1.2; }
+.calm-end .calm-end-title { font-weight: 600; font-size: 17px; margin-top: 8px; }
+.calm-end .calm-end-sub { opacity: 0.6; font-size: 14px; margin-top: 6px; }
+
+/* Profile counts, restyled by calm.js: number on top, label below */
+.calm-count {
+  display: flex !important;
+  flex-direction: column-reverse !important;
+  align-items: center !important;
+  white-space: nowrap !important;
+  font-size: 13px !important;
+  line-height: 1.25 !important;
+}
+.calm-count > span,
+.calm-count > span * {
+  display: inline !important;
+  font-size: 16px !important;
+  font-weight: 600 !important;
+}
+
+/* No grey tap flash, no long-press callouts: feels more like a native app */
+* { -webkit-tap-highlight-color: transparent; }
+img, a { -webkit-touch-callout: none; }
+
+/* Isolated single-reel sheet: no navigation chrome at all */
+html.calm-reel nav,
+html.calm-reel footer,
+html.calm-reel [role="navigation"] {
+  display: none !important;
+}

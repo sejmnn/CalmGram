@@ -1,0 +1,182 @@
+import SwiftUI
+import WebKit
+
+struct ContentView: View {
+    @State private var model = BrowserModel()
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            ZStack {
+                // Every visited tab stays alive underneath: switching is instant.
+                ForEach(AppTab.allCases) { tab in
+                    if model.loadedTabs.contains(tab) {
+                        CalmWebView(mode: .tab(tab), model: model)
+                            .overlay {
+                                // Native loading screen instead of a white page.
+                                if !model.readyTabs.contains(tab) { LoadingView() }
+                            }
+                            .opacity(model.selectedTab == tab ? 1 : 0)
+                            .allowsHitTesting(model.selectedTab == tab)
+                    }
+                }
+            }
+            // Content runs under the floating bar (calm.css pads the page for it).
+            .ignoresSafeArea(.container, edges: .bottom)
+            .overlay(alignment: .top) { ToastView(text: model.toastText) }
+            .animation(.spring(duration: 0.3), value: model.toastText)
+
+            if model.showsTabBar && !model.immersive {
+                TabBar(model: model)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+            }
+        }
+        .background(model.immersive ? Color.black : Color(uiColor: .systemBackground))
+        .animation(.easeInOut(duration: 0.25), value: model.immersive)
+        // Status bar stays, just light on the black of a viewer.
+        .preferredColorScheme(model.immersive ? .dark : nil)
+        .animation(.easeOut(duration: 0.2), value: model.showsTabBar)
+        // The keyboard covers the tab bar instead of pushing it up.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .fullScreenCover(item: $model.reel, onDismiss: {
+            // Back from the reel: let the current tab play again.
+            model.webViews[model.selectedTab]?.setAllMediaPlaybackSuspended(false)
+        }) { item in
+            ReelSheet(item: item, model: model)
+        }
+        .onChange(of: model.reel) { _, reel in
+            // The reel sheet is the only thing playing while it is open.
+            if reel != nil { model.webViews.values.forEach { $0.pauseAllMediaPlayback() } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .calmOpenNotification)) { note in
+            if let thread = note.userInfo?["thread"] as? String, !thread.isEmpty,
+               let url = URL(string: "https://www.instagram.com/direct/t/\(thread)/") {
+                model.open(url, in: .messages)
+            } else if note.userInfo?["dm"] != nil {
+                model.open(URL(string: "https://www.instagram.com/direct/inbox/"), in: .messages)
+            } else if note.userInfo?["activity"] != nil,
+                      let url = URL(string: "https://www.instagram.com/accounts/activity/") {
+                model.open(url, in: .home)
+            }
+        }
+        .task {
+            #if DEBUG
+            // Lets a test run start on a given tab: CALM_START_TAB=profile
+            if let raw = ProcessInfo.processInfo.environment["CALM_START_TAB"], let tab = AppTab(rawValue: raw) {
+                model.select(tab)
+            }
+            #endif
+            // Warm up chat in the background once the feed has had a head start.
+            try? await Task.sleep(for: .seconds(3))
+            model.loadedTabs.insert(.messages)
+            // Then the other tabs, so their first open is instant too.
+            try? await Task.sleep(for: .seconds(4))
+            model.loadedTabs.insert(.profile)
+            try? await Task.sleep(for: .seconds(3))
+            model.loadedTabs.insert(.search)
+        }
+    }
+}
+
+struct LoadingView: View {
+    var body: some View {
+        ZStack {
+            Color(uiColor: .systemBackground)
+            VStack(spacing: 14) {
+                Image(systemName: "leaf")
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundStyle(.secondary)
+                ProgressView()
+            }
+        }
+        .transition(.opacity)
+    }
+}
+
+/// Floating tab bar: Liquid Glass on iOS 26+, frosted material before.
+struct TabBar: View {
+    let model: BrowserModel
+    @Namespace private var selection
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(AppTab.allCases) { tab in
+                let selected = model.selectedTab == tab
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.78)) { model.select(tab) }
+                } label: {
+                    Image(systemName: tab.icon(selected: selected))
+                        .font(.system(size: 21, weight: selected ? .semibold : .regular))
+                        .symbolEffect(.bounce.down, value: selected)
+                        .frame(width: 64, height: 46)
+                        .background {
+                            if selected {
+                                Capsule()
+                                    .fill(Color.primary.opacity(0.09))
+                                    .matchedGeometryEffect(id: "selected", in: selection)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .sensoryFeedback(.selection, trigger: selected)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(5)
+        .modifier(GlassCapsule())
+        .padding(.bottom, 4)
+    }
+}
+
+private struct GlassCapsule: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+                .shadow(color: .black.opacity(0.15), radius: 14, y: 5)
+        }
+    }
+}
+
+/// One reel, nothing around it: no swiping to the next one, no links out.
+struct ReelSheet: View {
+    let item: ReelItem
+    let model: BrowserModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        CalmWebView(mode: .reel(id: item.id), model: model)
+            .background(Color(uiColor: .systemBackground))
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 36, height: 36)
+                            .background(.thinMaterial, in: Circle())
+                    }
+                    .tint(.primary)
+                    .accessibilityLabel("Zavřít reel")
+                    Spacer()
+                    Text("Reel").font(.headline)
+                    Spacer()
+                    Color.clear.frame(width: 36, height: 36)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color(uiColor: .systemBackground))
+            }
+            .overlay(alignment: .top) { ToastView(text: model.toastText).padding(.top, 50) }
+            .animation(.spring(duration: 0.3), value: model.toastText)
+    }
+}
+
+#Preview {
+    ContentView()
+}
