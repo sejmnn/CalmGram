@@ -1,14 +1,17 @@
 import SwiftUI
 import WebKit
+import Network
 
 enum WebMode: Equatable {
     case tab(AppTab)
     case reel(id: String)
+    case comments(id: String)
 
     var context: NavContext {
         switch self {
         case .tab: .main
         case .reel(let id): .isolatedReel(id: id)
+        case .comments(let id): .comments(id: id)
         }
     }
 
@@ -34,6 +37,11 @@ struct CalmWebView: UIViewRepresentable {
         let coordinator = context.coordinator
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default() // stay logged in, shared by every tab (accounts swap cookies)
+        #if DEBUG
+        // Test runs without a network: CALM_OFFLINE=1 sends everything to a dead proxy.
+        config.websiteDataStore.proxyConfigurations = ProcessInfo.processInfo.environment["CALM_OFFLINE"] == nil ? []
+            : [ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: 9))]
+        #endif
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
 
@@ -53,12 +61,15 @@ struct CalmWebView: UIViewRepresentable {
             web.addGestureRecognizer(edge)
         }
         web.allowsLinkPreview = false
+        web.scrollView.showsHorizontalScrollIndicator = false
         web.hideKeyboardAccessoryBar()
         // Exactly what Safari on iPhone sends, so Instagram serves its real mobile layout.
         web.customUserAgent = Self.userAgent
         web.isOpaque = false
-        web.backgroundColor = model.pageBackground
-        web.scrollView.backgroundColor = model.pageBackground
+        var background = model.pageBackground
+        if case .comments = mode { background = CommentsSheet.background(dark: model.effectiveDark) }
+        web.backgroundColor = background
+        web.scrollView.backgroundColor = background
         #if DEBUG
         if #available(iOS 16.4, *) { web.isInspectable = true }
         #endif
@@ -67,12 +78,14 @@ struct CalmWebView: UIViewRepresentable {
             let refresh = UIRefreshControl()
             refresh.addTarget(coordinator, action: #selector(Coordinator.pullToRefresh(_:)), for: .valueChanged)
             web.scrollView.refreshControl = refresh
+            coordinator.refreshControl = refresh
         }
 
         coordinator.attach(web)
         let start: URL = switch mode {
         case .tab(let tab): model.takeStartURL(for: tab)
         case .reel(let id): NavigationGuard.canonicalReelURL(id: id)
+        case .comments(let id): NavigationGuard.commentsURL(id: id)
         }
         web.load(URLRequest(url: start))
         return web
@@ -82,6 +95,10 @@ struct CalmWebView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         if let tab = coordinator.mode.tab, coordinator.model.webViews[tab] === uiView { coordinator.model.webViews[tab] = nil }
+        // The blank page below must not report to the model as this tab.
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+        coordinator.detach()
         // Closing the reel sheet must silence it right away.
         uiView.pauseAllMediaPlayback()
         uiView.stopLoading()
@@ -119,17 +136,29 @@ struct CalmWebView: UIViewRepresentable {
     private static let isDebug = "false"
     #endif
 
+    /// Test runs can shorten the feed: CALM_FEED_DAYS=0.05
+    private static var debugOverrides: String {
+        #if DEBUG
+        if let raw = ProcessInfo.processInfo.environment["CALM_FEED_DAYS"], let days = Double(raw) {
+            return "window.__calmFeedDays = \(days);"
+        }
+        #endif
+        return ""
+    }
+
     static func bootstrapScript(mode: WebMode, dark: Bool) -> String {
         let modeName: String, tabName: String, reelID: String
         switch mode {
         case .tab(let tab): modeName = "main"; tabName = jsString(tab.rawValue); reelID = "null"
         case .reel(let id): modeName = "reel"; tabName = "null"; reelID = jsString(id)
+        case .comments(let id): modeName = "comments"; tabName = "null"; reelID = jsString(id)
         }
         return """
         window.__calmMode = \(jsString(modeName));
         window.__calmTab = \(tabName);
         window.__calmReelId = \(reelID);
         window.__calmDebug = \(isDebug);
+        \(debugOverrides)
         if (window.__calmDebug) {
           window.addEventListener('error', function (e) {
             try { window.webkit.messageHandlers.calm.postMessage({type: 'log', m: 'JS error: ' + e.message + ' @' + (e.filename || '') + ':' + e.lineno}); } catch (_) {}
@@ -172,15 +201,26 @@ struct CalmWebView: UIViewRepresentable {
         private var reelReloads = 0
         private var cover: UIView?
         private var isPullRefresh = false
+        var refreshControl: UIRefreshControl?
+        /// The account session this page belongs to; stale pages are ignored.
+        private let session: Int
+        private var isCurrent: Bool { model.session == session }
 
         init(mode: WebMode, model: BrowserModel) {
             self.mode = mode
             self.model = model
+            session = model.session
         }
+
+        func detach() { urlObservation = nil }
 
         func attach(_ web: WKWebView) {
             webView = web
-            if let tab = mode.tab { model.webViews[tab] = web } else { model.reelWebView = web }
+            switch mode {
+            case .tab(let tab): model.webViews[tab] = web
+            case .reel: model.reelWebView = web
+            case .comments: model.commentsWebView = web
+            }
             // Instagram is a single-page app: in-app navigation uses pushState,
             // which never reaches decidePolicyFor. Watching `url` catches it.
             urlObservation = web.observe(\.url, options: [.old, .new]) { [weak self] _, change in
@@ -191,7 +231,14 @@ struct CalmWebView: UIViewRepresentable {
         }
 
         private func urlChanged(to new: URL?, from old: URL?) {
-            guard let new, new != old else { return }
+            guard isCurrent, let new, new != old else { return }
+            // Back from a page opened out of a chat.
+            if model.endsDetour(in: mode.tab, from: old, to: new) {
+                model.returnFromDetour()
+                if NavigationGuard.pathComponents(new).isEmpty, let web = webView { web.load(URLRequest(url: NavigationGuard.search)) }
+                lastAllowedURL = new
+                return
+            }
             // Home is always the Following feed, never the "For you" mix.
             if mode == .tab(.home), NavigationGuard.isInstagramHost(new.host), new.path == "/" || new.path.isEmpty,
                !(new.query ?? "").contains("variant=following") {
@@ -205,18 +252,40 @@ struct CalmWebView: UIViewRepresentable {
                     return
                 }
             }
+            // Comments belong in the sheet, never on a page of their own.
+            if let tab = mode.tab, tab == model.selectedTab, NavigationGuard.isInstagramHost(new.host),
+               let id = NavigationGuard.commentsID(NavigationGuard.pathComponents(new)) {
+                if let web = webView { undoNavigation(web) }
+                model.openComments(id: id)
+                return
+            }
+            // Chats live in the Messages tab ("Message" on a profile opens one here).
+            if let tab = mode.tab, tab != .messages, tab == model.selectedTab,
+               NavigationGuard.isInstagramHost(new.host), new.path.hasPrefix("/direct/") {
+                if let web = webView { undoNavigation(web) }
+                model.open(new, in: .messages)
+                return
+            }
             // Outside the chat (the inbox's "<" leads to the feed): go home
             // instead, and put the messages tab back on the inbox.
             if mode == .tab(.messages), NavigationGuard.isInstagramHost(new.host),
                !new.path.hasPrefix("/direct"), NavigationGuard.reelID(new.pathComponents.filter { $0 != "/" }) == nil,
                !new.path.hasPrefix("/accounts"), !new.path.hasPrefix("/challenge") {
-                webView?.load(URLRequest(url: model.rootURL(for: .messages)))
-                if new.path == "/" || new.path.isEmpty {
-                    model.select(.home)
-                } else {
-                    model.open(new, in: .home)
+                let c = NavigationGuard.pathComponents(new)
+                // Login and consent steps belong here; so does a shared reel link.
+                if c.first.map({ ["consent", "auth_platform", "share", "privacy", "legal"].contains($0) }) != true {
+                    // Undo it, so swiping back later doesn't run into this page again.
+                    let now = Date()
+                    if now.timeIntervalSince(lastHomeForce) > 5 { homeForces = 0 }
+                    lastHomeForce = now
+                    homeForces += 1
+                    guard homeForces <= 3 else { return }
+                    if let web = webView { undoNavigation(web) }
+                    // A background load must never pull the user to another tab.
+                    guard model.selectedTab == .messages else { return }
+                    if c.isEmpty { model.select(.home) } else { model.openDetour(new) }
+                    return
                 }
-                return
             }
             let decision = NavigationGuard.decide(new, from: old ?? lastAllowedURL, context: mode.context)
             if decision == .allow {
@@ -247,6 +316,9 @@ struct CalmWebView: UIViewRepresentable {
                 model.openReel(id: id)
             case .openExternally(let url):
                 UIApplication.shared.open(url)
+            case .leaveSheet(let url):
+                model.leaveComments(to: url)
+                return
             }
             if alreadyNavigated { undoNavigation(web) }
         }
@@ -260,7 +332,7 @@ struct CalmWebView: UIViewRepresentable {
             } else if web.canGoBack {
                 web.goBack()
             } else {
-                web.load(URLRequest(url: lastAllowedURL ?? NavigationGuard.home))
+                web.load(URLRequest(url: lastAllowedURL ?? mode.tab.map(model.rootURL) ?? NavigationGuard.home))
             }
         }
 
@@ -269,16 +341,26 @@ struct CalmWebView: UIViewRepresentable {
         /// The current page as a picture slides right; underneath, the web view
         /// has already gone back, so what you reveal is the real previous page.
         private var swipeSnap: UIView?
+        private var swiping = false
+        /// Back from a detour: this whole page slides off the tab it came from.
+        private var peeling = false
         private var homeForces = 0
         private var lastHomeForce = Date.distantPast
 
         @objc func edgeSwipe(_ g: UIScreenEdgePanGestureRecognizer) {
             guard let web = webView else { return }
             let width = web.bounds.width
-            let x = max(0, g.translation(in: web).x)
+            let x = max(0, g.translation(in: web.window).x) // the page itself may be moving
             switch g.state {
             case .began:
-                guard web.canGoBack, swipeSnap == nil,
+                if mode.tab == .search, let detour = model.detour, BrowserModel.samePath(web.url, detour.url) {
+                    peeling = true
+                    model.peeking = true
+                    return
+                }
+                // On a tab's first page there is nothing to go back to (older
+                // history can be the login or somebody else's feed).
+                guard web.canGoBack, swipeSnap == nil, !(mode.tab.map(model.isAtRoot) ?? false),
                       let snap = web.snapshotView(afterScreenUpdates: false) else { return }
                 snap.frame = web.bounds
                 snap.layer.shadowColor = UIColor.black.cgColor
@@ -287,14 +369,31 @@ struct CalmWebView: UIViewRepresentable {
                 snap.layer.shadowOffset = CGSize(width: -3, height: 0)
                 web.addSubview(snap)
                 swipeSnap = snap
+                swiping = true
                 web.goBack()
             case .changed:
-                swipeSnap?.transform = CGAffineTransform(translationX: x, y: 0)
+                if peeling { model.peelOffset = x }
+                if swiping { swipeSnap?.transform = CGAffineTransform(translationX: x, y: 0) }
             case .ended, .cancelled, .failed:
-                guard let snap = swipeSnap else { return }
+                if peeling {
+                    peeling = false
+                    let commit = g.state == .ended && (x > width * 0.3 || g.velocity(in: web.window).x > 500)
+                    withAnimation(.spring(response: 0.3, dampingFraction: 1)) {
+                        model.peelOffset = commit ? width : 0
+                    } completion: {
+                        if commit { self.model.leaveDetour() }
+                        self.model.peeking = false
+                        self.model.peelOffset = 0
+                    }
+                    return
+                }
+                // Not a second swipe started while the first still animates.
+                guard swiping, let snap = swipeSnap else { return }
+                swiping = false
                 let velocity = g.velocity(in: web).x
                 let commit = g.state == .ended && (x > width * 0.3 || velocity > 500)
                 if !commit { web.goForward() }
+
                 UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
                                options: [.curveEaseOut, .allowUserInteraction]) {
                     snap.transform = commit ? CGAffineTransform(translationX: width, y: 0) : .identity
@@ -333,8 +432,9 @@ struct CalmWebView: UIViewRepresentable {
                 UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0) {
                     pill.alpha = 1; pill.transform = .identity
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.removeCover() }
+                removeCover(after: 10)
             }
+            if cover == nil { isPullRefresh = false }
             sender.endRefreshing()
             web.reload()
         }
@@ -345,14 +445,36 @@ struct CalmWebView: UIViewRepresentable {
         /// the last frame on screen until the new page has content.
         private func showCover(on web: WKWebView) {
             // Only the visible tab needs a cover (background tabs load unseen).
-            guard cover == nil, swipeSnap == nil, !isPullRefresh, web.url != nil, web.window != nil,
+            guard cover == nil, swipeSnap == nil, !isPullRefresh, !(mode.tab == .search && model.detourLoading), web.url != nil, web.window != nil,
                   mode.tab == nil || mode.tab == model.selectedTab,
                   let snap = web.snapshotView(afterScreenUpdates: false) else { return }
             snap.frame = web.bounds
             snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             web.addSubview(snap)
             cover = snap
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.removeCover() }
+            removeCover(after: 6)
+        }
+
+        /// Going back to a tab's first page sometimes loads it from scratch: show
+        /// how it looked last time (under the sliding page) until it is there.
+        private func showRootPicture(on web: WKWebView, going url: URL) {
+            guard cover == nil, let tab = mode.tab, let image = model.snapshots[tab],
+                  BrowserModel.samePath(url, model.rootURL(for: tab)) else { return }
+            let picture = UIImageView(image: image)
+            picture.frame = web.bounds
+            picture.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            if let swipeSnap { web.insertSubview(picture, belowSubview: swipeSnap) } else { web.addSubview(picture) }
+            cover = picture
+            removeCover(after: 6)
+        }
+
+        /// Removes the cover shown now, not a newer one that replaced it meanwhile.
+        private func removeCover(after delay: TimeInterval) {
+            guard let c = cover else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak c] in
+                guard let self, let c, self.cover === c else { return }
+                self.removeCover()
+            }
         }
 
         private func removeCover() {
@@ -376,6 +498,7 @@ struct CalmWebView: UIViewRepresentable {
             }
             let decision = NavigationGuard.decide(url, from: webView.url, context: mode.context)
             if decision == .allow {
+                if navigationAction.navigationType == .backForward { showRootPicture(on: webView, going: url) }
                 decisionHandler(.allow)
             } else {
                 decisionHandler(.cancel)
@@ -388,29 +511,51 @@ struct CalmWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            webView.scrollView.refreshControl?.endRefreshing()
             if let tab = mode.tab {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.model.readyTabs.insert(tab) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self, self.isCurrent else { return }
+                    self.model.tabReady(tab)
+                }
+            } else if case .comments = mode {
+                // Never leave the grey rows up if the page doesn't report itself.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.model.commentsReady = true }
             }
             // Fallback if the page never reports "ready".
-            DispatchQueue.main.asyncAfter(deadline: .now() + (isPullRefresh ? 4 : 0.8)) { [weak self] in self?.removeCover() }
+            removeCover(after: isPullRefresh ? 4 : 2)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            webView.scrollView.refreshControl?.endRefreshing()
-            isPullRefresh = false
-            removeCover()
+            loadFailed(error)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            webView.scrollView.refreshControl?.endRefreshing()
-            isPullRefresh = false
+            loadFailed(error)
+        }
+
+        private func loadFailed(_ error: Error) {
+            let e = error as NSError
+            // Replaced by another load, or stopped by our own rules: not a failure.
+            if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
+            if e.domain == "WebKitErrorDomain" && e.code == 102 { removeCover(); return }
             removeCover()
+            isPullRefresh = false
+            guard isCurrent else { return }
+            if let tab = mode.tab, !model.readyTabs.contains(tab) {
+                model.tabLost(tab, failed: true)
+            } else if mode.tab == nil || mode.tab == model.selectedTab {
+                model.showToast("Nepodařilo se načíst. Zkontroluj připojení.")
+            }
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            print("CALM[native] web process terminated, url=\(webView.url?.absoluteString ?? "nil")")
-            webView.reload()
+            // iOS killed the page (memory): loading screen instead of a white one.
+            guard isCurrent else { return }
+            if let tab = mode.tab {
+                model.tabLost(tab, failed: false)
+                webView.load(URLRequest(url: webView.url ?? model.rootURL(for: tab)))
+            } else {
+                webView.reload()
+            }
         }
 
         // MARK: WKUIDelegate
@@ -461,16 +606,21 @@ struct CalmWebView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
-            guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+            guard isCurrent, let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
             switch type {
             case "log":
                 #if DEBUG
-                print("CALM[\(mode.tab?.rawValue ?? "reel")]", body["m"] as? String ?? "")
+                print("CALM[\(mode.tab?.rawValue ?? "sheet")]", body["m"] as? String ?? "")
                 #endif
             case "chrome":
+                // No pull-to-refresh in a chat or a story: dragging down there
+                // means scrolling, closing the keyboard or closing the story.
+                let bar = body["bar"] as? Bool ?? true
+                if mode.tab != nil { webView?.scrollView.refreshControl = bar ? refreshControl : nil }
                 if let tab = mode.tab, tab == model.selectedTab {
                     model.setImmersive(body["immersive"] as? Bool ?? false)
-                    model.showsTabBar = body["bar"] as? Bool ?? true
+                    model.showsTabBar = bar
+                    model.dimmed = body["dim"] as? Bool ?? false
                 }
             case "ready":
                 // After a pull-to-refresh, give the fresh page a beat to paint.
@@ -479,7 +629,17 @@ struct CalmWebView: UIViewRepresentable {
                 } else {
                     removeCover()
                 }
-                if let tab = mode.tab { model.readyTabs.insert(tab) }
+                if let tab = mode.tab { model.tabReady(tab) }
+                if mode.tab == .search { model.detourLoading = false }
+                if case .comments = mode { model.commentsReady = true }
+                if mode.tab == nil || mode.tab == model.selectedTab { model.applySound() }
+            case "openComments":
+                if mode.tab != nil, let id = body["id"] as? String { model.openComments(id: id) }
+            case "leaveSheet":
+                if case .comments = mode, let href = body["href"] as? String,
+                   let url = URL(string: href, relativeTo: NavigationGuard.home)?.absoluteURL {
+                    apply(NavigationGuard.decide(url, from: nil, context: mode.context), alreadyNavigated: false)
+                }
             case "openReel":
                 if mode.tab != nil, let id = body["id"] as? String { model.openReel(id: id) }
             case "blocked":
@@ -488,15 +648,22 @@ struct CalmWebView: UIViewRepresentable {
                 guard mode.tab != nil, let raw = body["tab"] as? String, let tab = AppTab(rawValue: raw) else { return }
                 let url = (body["href"] as? String).flatMap { URL(string: $0, relativeTo: NavigationGuard.home)?.absoluteURL }
                 model.open(url, in: tab)
+            case "haptic":
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            case "soundOff":
+                model.userMuted()
             case "dismissKeyboard":
                 webView?.endEditing(true)
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             case "bg":
-                if let color = body["color"] as? String, let dark = body["dark"] as? Bool {
+                if mode.tab != nil, let color = body["color"] as? String, let dark = body["dark"] as? Bool {
                     model.learnBackground(color, dark: dark)
                 }
             case "username":
-                if let name = body["name"] as? String, !name.isEmpty { model.learnUsername(name) }
+                if mode.tab != nil, let name = body["name"] as? String, !name.isEmpty {
+                    model.learnUsername(name)
+                    if let url = (body["avatar"] as? String).flatMap(URL.init(string:)) { model.learnAvatar(url) }
+                }
             default:
                 break
             }

@@ -32,6 +32,23 @@ struct NavigationGuardTests {
         #expect(decide("/explore/locations/1/") == .block(reason: NavigationGuard.exploreOff))
     }
 
+    @Test func keywordGridsAreBlocked() {
+        #expect(decide("/explore/search/keyword/?q=cats") == .block(reason: NavigationGuard.exploreOff))
+        #expect(decide("/popular/cats/") == .block(reason: NavigationGuard.exploreOff))
+    }
+
+    @Test func sharedReelLinksAndOddCase() {
+        #expect(decide("/share/reel/TOKEN/", from: "/direct/t/1/") == .allow)
+        #expect(decide("/reel/XYZ/", from: "/share/reel/TOKEN/") == .openIsolatedReel(id: "XYZ"))
+        #expect(decide("/Reels/") == .block(reason: NavigationGuard.reelsOff))
+        #expect(decide("/Explore/tags/cats/") == .block(reason: NavigationGuard.exploreOff))
+    }
+
+    @Test func outboundLinksCannotLaunchOtherApps() {
+        let link = u("https://l.instagram.com/?u=someapp%3A%2F%2Fpay&e=abc")
+        #expect(NavigationGuard.decide(link, from: nil) == .block(reason: "Tenhle odkaz nejde otevřít"))
+    }
+
     @Test func reelFromChatOrProfileOpensIsolated() {
         #expect(decide("/reel/XYZ/", from: "/direct/t/123/") == .openIsolatedReel(id: "XYZ"))
         #expect(decide("/reels/XYZ/", from: "/direct/t/123/") == .openIsolatedReel(id: "XYZ"))
@@ -61,5 +78,43 @@ struct NavigationGuardTests {
         #expect(NavigationGuard.decide(u("https://www.facebook.com/login"), from: nil) == .allow)
         #expect(NavigationGuard.decide(u("instagram://user?username=x"), from: nil)
                 == .block(reason: "Odkaz do jiné aplikace je vypnutý"))
+    }
+
+    @Test func commentsStayInTheirSheet() {
+        let ctx = NavContext.comments(id: "ABC")
+        let u = { (p: String) in URL(string: "https://www.instagram.com" + p)! }
+        #expect(NavigationGuard.decide(u("/p/ABC/comments/"), from: nil, context: ctx) == .allow)
+        #expect(NavigationGuard.decide(u("/p/ABC/"), from: nil, context: ctx) == .allow)
+        #expect(NavigationGuard.decide(u("/p/XYZ/"), from: nil, context: ctx) == .leaveSheet(u("/p/XYZ/")))
+        #expect(NavigationGuard.decide(u("/somebody/"), from: nil, context: ctx) == .leaveSheet(u("/somebody/")))
+        #expect(NavigationGuard.commentsID(["p", "ABC", "comments"]) == "ABC")
+        #expect(NavigationGuard.commentsID(["somebody", "p", "ABC", "comments"]) == "ABC")
+        #expect(NavigationGuard.commentsID(["p", "ABC"]) == nil)
+    }
+}
+
+@MainActor
+struct CookieVaultTests {
+    /// A saved login must come back exactly, or switching accounts logs you out.
+    @Test func loginSurvivesTheKeychain() throws {
+        let id = "test-" + UUID().uuidString
+        defer { CookieVault.delete(id) }
+        let expires = Date(timeIntervalSinceNow: 86_400 * 300)
+        let cookie = try #require(HTTPCookie(properties: [
+            .name: "sessionid", .value: "123%3Aabc%3A7", .domain: ".instagram.com", .path: "/",
+            .secure: "TRUE", .expires: expires, HTTPCookiePropertyKey("HttpOnly"): "TRUE",
+        ]))
+        #expect(CookieVault.save([cookie], for: id))
+        let back = try #require(CookieVault.load(id).first)
+        #expect(back.name == "sessionid")
+        #expect(back.value == "123%3Aabc%3A7")
+        #expect(back.domain == ".instagram.com")
+        #expect(back.isSecure)
+        #expect(back.isHTTPOnly)
+        #expect(abs((back.expiresDate ?? .distantPast).timeIntervalSince(expires)) < 2)
+
+        // Saving again replaces, and nothing is left after deleting.
+        #expect(CookieVault.save([], for: id))
+        #expect(CookieVault.load(id).isEmpty)
     }
 }

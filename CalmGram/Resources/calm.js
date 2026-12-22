@@ -17,9 +17,10 @@
   const MODE = window.__calmMode || 'main';
   const TAB = window.__calmTab || null;
   const REEL_ID = window.__calmReelId || null;
-  const FEED_DAYS = 3; // the feed ends at posts older than this
+  const FEED_DAYS = window.__calmFeedDays || 3; // the feed ends at posts older than this
   const html = document.documentElement;
   if (MODE === 'reel') html.classList.add('calm-reel');
+  if (MODE === 'comments') html.classList.add('calm-comments');
 
   const post = (msg) => {
     try { window.webkit.messageHandlers.calm.postMessage(msg); } catch (e) {}
@@ -32,9 +33,13 @@
     'static', 'oauth', 'session', 'privacy', 'help', 'press', 'developer', 'directory', 'create',
     'your_activity', 'lite', 'locations', 'topics', 'nametag', 'qr', 'threads', 'ar',
     'auth_platform', 'account_verification', 'archive', 'bloks', 'data', 'download', 'i',
-    'invites', 'm', 'meta-verified', 'signup', 'terms', 'logout', 'saved']);
+    'invites', 'm', 'meta-verified', 'signup', 'terms', 'logout', 'saved', 'popular', 'share']);
   const TABS = new Set(['tagged', 'reposts', 'followers', 'following', 'saved', 'guides', 'feed']);
-  const comps = (p) => p.split('/').filter(Boolean);
+  const comps = (p) => {
+    const c = p.split('/').filter(Boolean);
+    if (c[0] && RESERVED.has(c[0].toLowerCase())) c[0] = c[0].toLowerCase();
+    return c;
+  };
   const isProfile = (c) => c.length >= 1 && !RESERVED.has(c[0].toLowerCase()) &&
     (c.length === 1 || TABS.has(c[1].toLowerCase()));
   const reelId = (c) => {
@@ -96,6 +101,136 @@
     }
   }
 
+  // ---- Comments open in the app's own sheet ----------------------------------
+  const postId = (p) => {
+    const c = comps(p), i = c.indexOf('p');
+    return i >= 0 && i <= 1 && c[i + 1] ? c[i + 1] : null;
+  };
+  if (MODE === 'main') document.addEventListener('click', (e) => {
+    const t = e.target && e.target.closest ? e.target.closest('a[href], button, [role="button"]') : null;
+    if (!t || /^(direct|stories|accounts)$/.test(comps(location.pathname)[0] || '')) return;
+    let id = null;
+    const href = t.getAttribute('href');
+    if (href) {
+      if (/\/comments\/?(\?|$)/.test(href)) id = postId(new URL(href, location.href).pathname);
+    } else {
+      const icon = t.querySelector('svg[aria-label]');
+      const label = ((icon && icon.getAttribute('aria-label')) || t.textContent || '').trim();
+      if (!(icon ? /^(o?koment|comment)/i : /^(zobrazit|view).{0,30}(koment|comment)/i).test(label)) return;
+      const art = t.closest('article');
+      const link = art && [...art.querySelectorAll('a[href*="/p/"]')].map((a) => postId(new URL(a.href).pathname)).find(Boolean);
+      id = link || postId(location.pathname);
+    }
+    if (!id) return;
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    post({ type: 'openComments', id });
+  }, true);
+  // Instagram's web rows, rearranged like the app: name and time on top, the
+  // text below, the heart with its count on the right. Only classes and data
+  // attributes are added; React's own nodes stay where they are.
+  const setData = (el, k, v) => { if (el.getAttribute(k) !== v) el.setAttribute(k, v); };
+  function styleComments() {
+    const main = document.querySelector('main, [role="main"]');
+    const form = main && main.querySelector('form');
+    if (!form) return false;
+    // The column that holds the scrolling list and the composer.
+    const isList = (el) => el && (el.classList.contains('calm-c-list') || !!el.querySelector('time') || /auto|scroll/.test(getComputedStyle(el).overflowY));
+    let composer = form;
+    while (composer.parentElement && composer.parentElement !== main && !isList(composer.previousElementSibling)) composer = composer.parentElement;
+    const list = composer.previousElementSibling;
+    if (!list || composer.parentElement === main) return false;
+    composer.classList.add('calm-c-composer');
+    list.classList.add('calm-c-list');
+    for (let el = composer.parentElement; el && el !== main; el = el.parentElement) el.classList.add('calm-c-fill');
+    // The post's own caption and the line below it: already on the post itself.
+    const kids = list.children;
+    if (kids.length > 1 && kids[1].offsetHeight <= 14 && !kids[1].querySelector('time')) {
+      kids[0].classList.add('calm-hidden'); kids[1].classList.add('calm-hidden');
+    }
+    for (const time of list.querySelectorAll('time')) {
+      if (time.closest('.calm-hidden')) continue;
+      let foot = time;
+      while (foot.parentElement !== list && foot.parentElement && !foot.previousElementSibling) foot = foot.parentElement;
+      const head = foot.previousElementSibling;
+      if (!head || foot.parentElement === list) continue;
+      let row = foot.parentElement;
+      for (let i = 0; i < 5 && row !== list && !(row.children.length >= 2 && row.children[0].querySelector('img') && !row.children[0].contains(foot)); i++) row = row.parentElement;
+      if (row === list || !row.children[0].querySelector('img')) continue;
+      row.classList.add('calm-c-row');
+      row.children[0].classList.add('calm-c-avatar');
+      foot.classList.add('calm-c-foot');
+      let stamp = time; while (stamp.parentElement !== foot) stamp = stamp.parentElement;
+      stamp.classList.add('calm-hidden');
+      const name = [...head.querySelectorAll('a[href]')].find((x) => x.textContent.trim());
+      if (name) {
+        name.classList.add('calm-c-name');
+        const line = name.parentElement, text = line.lastElementChild;
+        if (text !== name) {
+          text.classList.add('calm-c-text');
+          const gap = text.previousElementSibling;
+          gap.classList.add('calm-c-time');
+          setData(gap, 'data-calm-time', time.textContent.trim());
+        }
+      }
+      const heart = row.children[row.children.length - 1];
+      if (heart !== row.children[0] && heart.querySelector('svg') && !heart.contains(foot)) {
+        heart.classList.add('calm-c-heart');
+        let count = '';
+        for (const x of foot.children) {
+          if (x === stamp || !/\d/.test(x.textContent) || !/líbí|like/i.test(x.textContent)) continue;
+          count = (/[\d][\d\s\u00a0.,]*(tis\.|mil\.|[KM]\b)?/i.exec(x.textContent) || [''])[0].trim();
+          x.classList.add('calm-hidden');
+        }
+        setData(heart, 'data-calm-likes', count);
+      }
+    }
+    for (const x of list.querySelectorAll('span:not(.calm-c-note)')) {
+      if (!x.firstElementChild && /^(Komentáře jsou skryté|These comments)/.test(x.textContent)) x.classList.add('calm-c-note');
+    }
+    emojiBar(composer, form);
+    return !!list.querySelector('.calm-c-row');
+  }
+  let emojis = null;
+  function emojiBar(composer, form) {
+    if (!emojis) {
+      emojis = document.createElement('div');
+      emojis.className = 'calm-c-emojis';
+      for (const e of ['❤️', '🙌', '🔥', '👏', '😢', '😍', '😮', '😂']) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = e;
+        b.addEventListener('click', () => {
+          const t = document.querySelector('.calm-c-composer textarea');
+          if (!t) return;
+          t.focus();
+          document.execCommand('insertText', false, e); // only fills the field; sending stays up to you
+        });
+        emojis.appendChild(b);
+      }
+      document.body.appendChild(emojis);
+    }
+    const h = composer.offsetHeight + 'px';
+    if (emojis.style.bottom !== h) emojis.style.bottom = h;
+  }
+  if (MODE === 'comments') {
+    let queued = false, first = Date.now(), done = false, shown = 0;
+    const run = () => {
+      queued = false;
+      const rows = styleComments();
+      if (!shown && document.querySelector('.calm-c-list')) { shown = Date.now(); setTimeout(run, 1600); }
+      // Ready with the first comments, or once it is clear there are none.
+      const none = !rows && shown && Date.now() - shown > 1500;
+      html.classList.toggle('calm-c-none', !!none);
+      if (!done && (rows || none)) {
+        done = true;
+        dbg('comments shown after ' + Math.round(performance.now()) + ' ms');
+        requestAnimationFrame(() => post({ type: 'ready' }));
+      }
+    };
+    new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(run); } })
+      .observe(html, { childList: true, subtree: true, characterData: true });
+    run();
+  }
+
   document.addEventListener('click', (e) => {
     const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a) return;
@@ -106,6 +241,10 @@
     const from = comps(location.pathname);
     const stop = () => { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); dbg('click intercepted: ' + u.pathname); };
 
+    if (MODE === 'comments') {
+      if (postId(u.pathname) !== REEL_ID) { stop(); post({ type: 'leaveSheet', href: u.href }); }
+      return;
+    }
     if (MODE === 'reel') {
       if (reelId(c) !== REEL_ID) { stop(); post({ type: 'blocked', reason: 'Tady je jen tenhle jeden reel' }); }
       return;
@@ -122,15 +261,17 @@
         (c.length >= 2 && !RESERVED.has(c[0].toLowerCase()) && (c[1] === 'reels' || c[1] === 'clips'))) {
       stop(); post({ type: 'blocked', reason: REELS_OFF }); return;
     }
-    if (c[0] === 'explore' && c[1] !== 'search') {
+    if (c[0] === 'popular' || (c[0] === 'explore' && !(c[1] === 'search' && c.length === 2))) {
       stop();
-      if (c.length === 1) post({ type: 'switchTab', tab: 'search' });
+      if (c[0] === 'explore' && c.length === 1) post({ type: 'switchTab', tab: 'search' });
       else post({ type: 'blocked', reason: EXPLORE_OFF });
       return;
     }
     // Chat links from other tabs open in the Messages tab (like the real app).
     if (c[0] === 'direct' && TAB && TAB !== 'messages') {
-      stop(); post({ type: 'switchTab', tab: 'messages', href: u.pathname + u.search });
+      stop();
+      if (from[0] === 'direct') history.back(); // don't leave a chat open in this tab
+      post({ type: 'switchTab', tab: 'messages', href: u.pathname + u.search });
     }
   }, true);
 
@@ -138,7 +279,7 @@
   // The grid follows your finger; let go past a third and it slides on to the
   // next tab, which slides in from the other side. Empty tiles shimmer until
   // the new pictures are there.
-  const tabState = { dir: 0, until: 0 };
+  const tabState = { dir: 0, timer: 0 };
   function profileUser() {
     const c = comps(location.pathname);
     return MODE === 'main' && isProfile(c) && (c.length === 1 || c[1] === 'reposts' || c[1] === 'tagged' || c[1] === 'saved') ? c[0] : null;
@@ -147,7 +288,7 @@
     const user = profileUser();
     if (!user) return [];
     const re = new RegExp('^/' + user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/(reposts/|tagged/|saved/)?$');
-    return [...document.querySelectorAll('a[href]')]
+    return [...document.querySelectorAll('a[href]')].filter((a) => a.querySelector('svg')) // not the picture or the name
       .filter((a) => re.test(a.getAttribute('href')) && a.getBoundingClientRect().width > 0 && a.getBoundingClientRect().top > 60)
       .sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left);
   }
@@ -203,12 +344,33 @@
     // An empty tab ("no posts yet") has text and no pictures.
     return panel.textContent.trim().length > 0 && !panel.querySelector('[role="progressbar"], svg[aria-label*="Načít"], svg[aria-label*="Load"]');
   }
+  // The old grid is moving out. If the new tab doesn't come (slow network, a
+  // tab link that no longer reacts), bring the page back: never leave it empty.
+  const firstTile = (panel) => {
+    const a = panel && panel.querySelector('a[href*="/p/"], a[href*="/reel/"]');
+    return a ? a.getAttribute('href') : '';
+  };
+  function startSwitch(dir, panel) {
+    tabState.dir = dir;
+    tabState.panel = panel;
+    tabState.oldTile = firstTile(panel);
+    clearTimeout(tabState.timer);
+    tabState.timer = setTimeout(() => endSwitch(panel), 6000);
+  }
+  function endSwitch(panel) {
+    clearTimeout(tabState.timer);
+    tabState.dir = 0;
+    hideSkeleton();
+    for (const el of new Set([panel, tabState.panel, profilePanel(profileTabs())])) {
+      if (el) { el.style.transition = 'opacity 0.2s'; el.style.transform = ''; el.style.opacity = ''; }
+    }
+  }
   function goToTab(tabs, from, to) {
     const target = tabs[to];
     if (!target) return;
     const dir = to > from ? 1 : -1;
     const panel = profilePanel(tabs);
-    tabState.dir = dir; tabState.until = Date.now() + 2500;
+    startSwitch(dir, panel);
     if (panel) {
       panel.style.transition = 'transform 0.22s cubic-bezier(.3,.7,.4,1), opacity 0.22s';
       panel.style.transform = 'translateX(' + (-dir * 30) + '%)';
@@ -219,12 +381,16 @@
   }
   // After the route changed: slide the new tab's content in.
   function enterTab() {
-    if (!tabState.dir || Date.now() > tabState.until) return;
+    if (!tabState.dir) return;
+    if (!profileUser()) { endSwitch(null); return; } // went somewhere else meanwhile
     const dir = tabState.dir;
     let tries = 0;
     const tick = () => {
       const tabs = profileTabs(), panel = profilePanel(tabs);
-      if (panel && panelLoaded(panel)) {
+      // Right after the route change the old grid can still be there.
+      const stale = tries < 20 && tabState.oldTile && firstTile(panel) === tabState.oldTile;
+      if (panel && !stale && panelLoaded(panel)) {
+        clearTimeout(tabState.timer);
         tabState.dir = 0;
         panel.style.transition = 'none';
         panel.style.transform = 'translateX(' + (dir * 30) + '%)';
@@ -236,7 +402,10 @@
         hideSkeleton();
         return;
       }
-      if (++tries < 60) setTimeout(tick, 80); else { tabState.dir = 0; hideSkeleton(); if (panel) { panel.style.transform = ''; panel.style.opacity = ''; } }
+      if (!tabState.dir) return;
+      // Instagram may have redrawn the grid without our styles: keep it out of sight.
+      if (panel) { panel.style.transition = 'none'; panel.style.opacity = '0'; tabState.panel = panel; }
+      if (++tries < 60) setTimeout(tick, 80); else endSwitch(panel);
     };
     setTimeout(tick, 60);
   }
@@ -262,7 +431,9 @@
       (panel ? ' panelTop=' + Math.round(panel.getBoundingClientRect().top) + ' h=' + Math.round(panel.getBoundingClientRect().height) : ''));
     if (!panel || !panel.contains(e.target)) return;
     if (e.target.closest && e.target.closest('[role="dialog"]')) return;
-    Object.assign(swipe, { on: true, x: t.clientX, y: t.clientY, t: Date.now(), mode: '', tabs, panel, from: currentTabIndex(tabs), dx: 0 });
+    const from = currentTabIndex(tabs);
+    if (from < 0 || tabState.dir) return;
+    Object.assign(swipe, { on: true, x: t.clientX, y: t.clientY, t: Date.now(), mode: '', tabs, panel, from, dx: 0 });
   }, { passive: true, capture: true });
   document.addEventListener('touchmove', (e) => {
     if (!swipe.on) return;
@@ -274,21 +445,20 @@
       if (swipe.mode === 'h') swipe.panel.style.transition = 'none';
     }
     if (swipe.mode !== 'h') return;
-    e.preventDefault();
     const hasNext = dx < 0 ? swipe.from < swipe.tabs.length - 1 : swipe.from > 0;
     swipe.dx = hasNext ? dx : dx / 4; // rubber band at the ends
     swipe.panel.style.transform = 'translateX(' + swipe.dx + 'px)';
     swipe.panel.style.opacity = String(1 - Math.min(Math.abs(swipe.dx) / window.innerWidth, 1) * 0.5);
-  }, { passive: false, capture: true });
-  const endSwipe = () => {
+  }, { passive: true, capture: true });
+  const endSwipe = (e) => {
     if (!swipe.on) return;
     swipe.on = false;
     if (swipe.mode !== 'h') return;
     const v = swipe.dx / Math.max(1, Date.now() - swipe.t);
     const dir = swipe.dx < 0 ? 1 : -1, to = swipe.from + dir;
-    const go = to >= 0 && to < swipe.tabs.length && (Math.abs(swipe.dx) > window.innerWidth / 3 || Math.abs(v) > 0.5);
+    const go = e.type === 'touchend' && to >= 0 && to < swipe.tabs.length && (Math.abs(swipe.dx) > window.innerWidth / 3 || Math.abs(v) > 0.5);
     if (go) {
-      tabState.dir = dir; tabState.until = Date.now() + 2500;
+      startSwitch(dir, swipe.panel);
       swipe.panel.style.transition = 'transform 0.18s ease-out, opacity 0.18s';
       swipe.panel.style.transform = 'translateX(' + (-dir * window.innerWidth) + 'px)';
       swipe.panel.style.opacity = '0';
@@ -348,6 +518,11 @@
     html.classList.toggle('calm-feed', route === 'feed');
     // In a chat the tab bar is hidden: no room kept for it under the composer.
     html.classList.toggle('calm-thread', route === 'thread');
+    // Things hidden only on a tab's first page (see hideRootBack).
+    // Off a moment later: the old header is still on screen when the route changes.
+    const isRoot = () => route === 'feed' || path === '/direct/inbox/' || path === '/direct/';
+    if (isRoot()) html.classList.add('calm-root');
+    else setTimeout(() => { if (!isRoot()) html.classList.remove('calm-root'); }, 300);
     resetFeedEnd();
     container = null;
     return true;
@@ -381,6 +556,16 @@
     feedEnded = false; cutoffEl = null; endTop = 0;
     if (endCard) { endCard.remove(); endCard = null; }
     html.classList.remove('calm-ended');
+    for (const el of document.querySelectorAll('.calm-after')) el.classList.remove('calm-after');
+  }
+  // The post the feed ended at left the page (Instagram's list unmounts far
+  // posts, or it was the previous page's post): find the end again.
+  function recheckFeedEnd() {
+    if (route !== 'feed' || !feedEnded || (cutoffEl && cutoffEl.isConnected) || !document.querySelector('main article')) return;
+    dbg('feed end lost, looking again');
+    resetFeedEnd();
+    container = null;
+    processNode(document.body);
   }
 
   function endFeedAt(el, why) {
@@ -392,7 +577,7 @@
     endCard.className = 'calm-end';
     endCard.innerHTML = '<div class="calm-end-emoji">👋</div>' +
       '<div class="calm-end-title">Nic dalšího tu není</div>' +
-      '<div class="calm-end-sub">Viděl jsi všechny nové příspěvky od lidí, které sleduješ.</div>';
+      '<div class="calm-end-sub">To jsou všechny nové příspěvky od lidí, které sleduješ.</div>';
     document.body.appendChild(endCard);
     html.classList.add('calm-ended');
     maskAfterCutoff();
@@ -412,6 +597,12 @@
     endCard.style.top = Math.max(0, endTop) + 'px';
   }
 
+  // The page never stays scrolled past the end card.
+  function clampFeed() {
+    if (!feedEnded || !endCard) return;
+    const max = Math.max(0, endTop + endCard.offsetHeight + 110 - window.innerHeight); // + floating bar
+    if (window.scrollY > max) window.scrollTo(0, max);
+  }
   let clampQueued = false;
   window.addEventListener('scroll', () => {
     if (!feedEnded || clampQueued) return;
@@ -419,8 +610,7 @@
     requestAnimationFrame(() => {
       clampQueued = false;
       placeEndCard();
-      const max = endTop + endCard.offsetHeight + 110 - window.innerHeight; // + floating bar
-      if (max > 0 && window.scrollY > max) window.scrollTo(0, max);
+      clampFeed();
     });
   }, { passive: true });
 
@@ -439,7 +629,7 @@
       return;
     }
     if (tooOld(art)) { endFeedAt(item, 'post older than ' + FEED_DAYS + ' days'); return; }
-    if (art.querySelector('a[href*="/reel/"], a[href*="/reels/"]')) mask(item, 'Reel skrytý 🙂');
+    if (art.querySelector('a[href*="/reel/"], a[href*="/reels/"]:not([href*="/reels/audio/"])')) mask(item, 'Reel skrytý 🙂');
   }
 
   // Hide a "more posts / suggestions" block: the smallest ancestor that holds
@@ -477,6 +667,54 @@
     }
   }
 
+  // The top of a profile, laid out like in the app: the person's name beside
+  // the picture (the username is in the title already), counts under it.
+  let lastProfile = null, wentBack = 0;
+  window.addEventListener('popstate', () => { wentBack = Date.now(); });
+  function styleProfile() {
+    const user = profileUser();
+    html.classList.toggle('calm-profile', !!user);
+    if (!user) { lastProfile = null; return; }
+    const head = document.querySelector('main header');
+    if (!head) return;
+    const counts = [...head.querySelectorAll('.calm-count')];
+    if (counts.length === 3) {
+      let box = counts[0]; while (box !== head && !box.contains(counts[2])) box = box.parentElement;
+      if (box !== head) box.setAttribute('data-calm-counts', '');
+      for (const c of counts) {
+        const t = c.firstChild, n = c.querySelector(':scope > span');
+        if (!t || t.nodeType !== 3 || !n) continue;
+        const num = n.textContent.trim(), v = t.nodeValue.trim();
+        const one = num === '1', few = /^[234]$/.test(num);
+        const want = /^příspěv/i.test(v) ? (one ? 'příspěvek' : few ? 'příspěvky' : 'příspěvků') : /^sleduji$/i.test(v) ? 'sledovaní' : v.toLowerCase();
+        if (v !== want) t.nodeValue = want;
+      }
+    }
+    const h2 = head.querySelector('h2');
+    const title = document.querySelector('nav header');
+    let first = null;
+    for (const sec of head.querySelectorAll('section')) {
+      if (sec.querySelector('h2, .calm-count')) continue;
+      const sp = [...sec.querySelectorAll('span')].find((x) => x.textContent.trim());
+      if (sp && !sp.closest('a, button, [role="button"]')) { first = sp; break; }
+    }
+    // Only a bold first line is a name; without one the username stays.
+    if (h2 && title && first && title.textContent.includes(user) && h2.textContent.trim().startsWith(user) &&
+        parseInt(getComputedStyle(first).fontWeight, 10) >= 600 && !first.closest('a, [role="button"]') && first.textContent.trim()) {
+      const name = first.textContent.trim();
+      if (h2.getAttribute('data-calm-name') !== name) h2.setAttribute('data-calm-name', name);
+      first.classList.add('calm-hidden');
+    }
+    if (counts.length === 3 && !head.hasAttribute('data-calm-ready')) {
+      head.setAttribute('data-calm-ready', '');
+      // Opened from further down another page, it may start a little scrolled.
+      if (user !== lastProfile && scrollY > 0 && scrollY < 150 && Date.now() - wentBack > 3000) scrollTo(0, 0);
+      lastProfile = user;
+    }
+    // Threads advertises itself in the title bar with a red badge.
+    for (const x of document.querySelectorAll('nav header a[href*="threads"]')) hide(x);
+  }
+
   // ---- Instagram's own bottom chrome (the app has a native tab bar) ---------
   // Whatever is pinned to the bottom edge (tab bar, "open the app" banner,
   // their spacers) is hidden, except anything you type into.
@@ -497,7 +735,13 @@
         if (r.height > 140 || r.bottom < h - 90) continue;
         if (fixed.closest('[role="dialog"]') ||
             fixed.querySelector('input, textarea, [contenteditable="true"], video')) continue;
-        learnUsername(fixed);
+        // Only Instagram's tab bar, "open the app" banners and empty spacers:
+        // its toasts ("Undo") and action bars must stay.
+        const nav = !!fixed.querySelector('a[href="/direct/inbox/"], a[href="/explore/"]');
+        const text = (fixed.textContent || '').trim();
+        const banner = /(použít|otevřít|stáhnout|open|use|get)\s+(the\s+)?(aplikaci|app|instagram)/i.test(text);
+        if (!nav && !banner && (text || fixed.querySelector('button, [role="button"], img, a'))) continue;
+        if (nav) learnUsername(fixed);
         hide(fixed);
         dbg('bottom chrome hidden: h=' + Math.round(r.height) + ' text="' + fixed.innerText.slice(0, 40).replace(/\s+/g, ' ') + '"');
       }
@@ -508,7 +752,7 @@
     for (const a of scope.querySelectorAll('a[href]')) {
       const c = comps(a.getAttribute('href') || '');
       if (c.length === 1 && !RESERVED.has(c[0].toLowerCase()) && a.querySelector('img')) {
-        usernameSent = true; post({ type: 'username', name: c[0] }); return;
+        usernameSent = true; post({ type: 'username', name: c[0], avatar: a.querySelector('img').src }); return;
       }
     }
   }
@@ -529,7 +773,7 @@
     let res = false;
     if (el.scrollHeight > el.clientHeight + 20) {
       const cs = getComputedStyle(el);
-      const snap = cs.scrollSnapType && cs.scrollSnapType !== 'none';
+      const snap = /^(y|block|both)/.test(cs.scrollSnapType || ''); // not sideways carousels
       const scrollsY = /(auto|scroll)/.test(cs.overflowY) || el === document.scrollingElement;
       res = !!(snap && scrollsY && el.querySelector('video'));
     }
@@ -548,6 +792,10 @@
     el.addEventListener('touchcancel', endTouch, { passive: true });
     el.addEventListener('touchmove', (e) => {
       const t = e.touches[0];
+      // Comments opened over the reel scroll normally.
+      for (let n = e.target; n && n !== el; n = n.parentElement) {
+        if (n.scrollHeight > n.clientHeight + 4 && /(auto|scroll)/.test(getComputedStyle(n).overflowY)) return;
+      }
       if (Math.abs(t.clientY - el.__calmY) > Math.abs(t.clientX - el.__calmX)) { e.preventDefault(); pagerToast(); }
     }, { passive: false });
     el.addEventListener('scroll', () => {
@@ -649,12 +897,13 @@
     const r = v.getBoundingClientRect();
     return r.width > 40 && r.height > 40 && r.bottom > 0 && r.top < innerHeight && !v.closest('.calm-hidden, .calm-masked, .calm-after');
   };
-  const MUTE_LABEL = /(ztlum|zvuk|audio|mute|sound)/i;
+  // Only mute wording: never "audio call", "original audio" or voice messages.
+  const MUTE_LABEL = /(\bmute|unmute|audio is|toggle audio|ztlum|přepnout zvuk|zvuk (je )?(vyp|zap)|(vypn|zapn)\S* zvuk)/i;
   function unmute(v) {
     if (!v.muted) return;
     // Prefer Instagram's own speaker button, so its icon and state stay right.
     let box = v.parentElement;
-    for (let i = 0; i < 6 && box && v.muted; i++, box = box.parentElement) {
+    for (let i = 0; route !== 'thread' && i < 6 && box && v.muted; i++, box = box.parentElement) {
       const btn = [...box.querySelectorAll('button, [role="button"]')].find((b) => {
         const svg = b.querySelector('svg[aria-label]');
         return (svg && MUTE_LABEL.test(svg.getAttribute('aria-label'))) || MUTE_LABEL.test(b.getAttribute('aria-label') || '');
@@ -670,6 +919,12 @@
     dbg('sound on (volume button)');
   };
   window.__calmSoundOff = () => { soundOn = false; };
+  // Muted by hand again: respect it for the next videos too.
+  let lastTouch = 0;
+  document.addEventListener('touchend', () => { lastTouch = Date.now(); }, { passive: true, capture: true });
+  document.addEventListener('volumechange', (e) => {
+    if (soundOn && e.target.muted && Date.now() - lastTouch < 800) { soundOn = false; post({ type: 'soundOff' }); }
+  }, true);
   document.addEventListener('play', (e) => {
     const v = e.target;
     if (soundOn && v instanceof HTMLVideoElement) setTimeout(() => { if (!v.paused && onScreen(v)) unmute(v); }, 200);
@@ -682,12 +937,33 @@
   const shownOnce = new WeakSet(), hiddenTicks = new WeakMap();
   // Back in the app: forget stale "playing" state so nothing is wrongly paused,
   // and reload media that got stuck while iOS had the audio off.
+  // Then goes on with the video that was on screen (not voice messages).
+  let marked = [];
+  window.__calmMarkPlaying = () => {
+    const now = [...document.querySelectorAll('video')].filter((v) => !v.paused && !v.ended && onScreen(v));
+    if (now.length) marked = now;
+  };
   window.__calmResumeMedia = () => {
-    playing.clear();
+    for (const v of playing) if (v.paused) playing.delete(v);
     for (const v of document.querySelectorAll('video, audio')) {
-      if (v.error || (v.networkState === 3)) { try { v.load(); } catch (_) {} }
+      if (v.error) { try { v.load(); } catch (_) {} }
     }
-    dbg('media resumed');
+    const again = marked;
+    marked = [];
+    // iOS may refuse at first, or say it plays while the picture stands still.
+    const tryPlay = (left) => {
+      for (const v of again) {
+        if (!v.isConnected || v.ended || !onScreen(v)) continue;
+        const at = v.currentTime;
+        if (v.paused) { const p = v.play(); if (p) p.catch((e) => dbg('resume refused: ' + e.name)); }
+        if (left) setTimeout(() => {
+          if (v.isConnected && !v.paused && v.currentTime === at) { v.pause(); }
+        }, 600);
+      }
+      if (left && again.length) setTimeout(() => tryPlay(left - 1), 700);
+    };
+    tryPlay(2);
+    dbg('media resumed: ' + again.length);
   };
   function pauseOrphans() {
     for (const v of playing) {
@@ -728,17 +1004,431 @@
     }
     return false;
   }
+  // ---- Share dialog as a bottom sheet (looks in calm.css) -----------------------
+  const SHARE = '[role="dialog"][aria-label="Sdílet"], [role="dialog"][aria-label="Share"], [role="dialog"][aria-label="Přeposlat"], [role="dialog"][aria-label="Forward"]';
+  const shareDialog = () => (MODE === 'main' ? document.querySelector(SHARE) : null);
+  const sharePanel = () => {
+    const d = shareDialog();
+    return d && [...d.querySelectorAll('div')].slice(0, 6).find((x) => getComputedStyle(x).position === 'fixed');
+  };
+  let shareOn = false;
+  function watchShare() {
+    const on = !!shareDialog();
+    if (on || ghost) clearDim(); // before it is ever painted
+    if (on) {
+      const p = sharePanel();
+      if (p && !p.hasAttribute('data-calm-share')) p.setAttribute('data-calm-share', '');
+      // Instagram left this one untranslated in the forward panel.
+      for (const b of p ? buttonsOf(p) : []) if (b.textContent.trim() === 'Send' && !b.hasAttribute('data-calm-label')) b.setAttribute('data-calm-label', 'Odeslat');
+      settle();
+    }
+    if (on !== shareOn) { shareOn = on; reportChrome(); }
+  }
+  // The sheet answers the tap at once, with grey circles until people load.
+  let ghost = null, ghostSince = 0, settling = false;
+  // Instagram blows its panel up from nothing and dims the page itself. Both
+  // happen out of sight: ours covers it until the real one stands still.
+  function clearDim() {
+    for (const el of document.elementsFromPoint(innerWidth / 2, 8)) {
+      if (el === html || el === document.body || el === ghost || el.hasAttribute('data-calm-clear') || el.offsetHeight < innerHeight * 0.9) continue;
+      const m = /^rgba\(\d+, \d+, \d+, (0?\.\d+)\)$/.exec(getComputedStyle(el).backgroundColor);
+      if (m) el.setAttribute('data-calm-clear', '');
+    }
+  }
+  function settle() {
+    if (settling) return;
+    settling = true;
+    const from = Date.now();
+    const step = () => {
+      clearDim();
+      const p = sharePanel();
+      const still = p && p.getBoundingClientRect().width > innerWidth * 0.95 && p.querySelector('img');
+      if (ghost && still && Date.now() - ghostSince > 380) dropGhost();
+      if ((ghost || (shareDialog() && !still)) && Date.now() - from < 6000) requestAnimationFrame(step);
+      else settling = false;
+    };
+    step();
+  }
+  function dropGhost() { if (ghost) { ghost.remove(); ghost = null; html.classList.remove('calm-ghosting'); reportChrome(); } }
+  function showGhost() {
+    if (ghost || shareDialog()) return;
+    ghost = document.createElement('div');
+    ghostSince = Date.now();
+    html.classList.add('calm-ghosting');
+    ghost.className = 'calm-ghost';
+    const sheet = document.createElement('div');
+    for (let i = 0; i < 13; i++) sheet.appendChild(document.createElement('i'));
+    ghost.appendChild(sheet);
+    document.body.appendChild(ghost);
+    const mine = ghost;
+    setTimeout(() => { if (ghost === mine) dropGhost(); }, 5000);
+    settle();
+    reportChrome();
+  }
+  if (MODE === 'main') document.addEventListener('click', (e) => {
+    if (route === 'thread' || route === 'direct' || route === 'stories' || !e.target.closest) return;
+    const b = e.target.closest('button, [role="button"]'), s = b && b.querySelector('svg[aria-label]');
+    if (s && b.closest('main') && /^(sdílet|share)$/i.test(s.getAttribute('aria-label'))) {
+      if (!e.isTrusted) return; // our own click below
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      if (ghost || shareDialog()) return;
+      showGhost();
+      // Let the sheet start sliding before Instagram gets busy.
+      requestAnimationFrame(() => setTimeout(() => b.click(), 40));
+    }
+  }, true);
+  function closeShare() {
+    const p = sharePanel(), d = shareDialog();
+    const x = d && [...d.querySelectorAll('[role="button"], button')].find((b) => /^(zavřít|close)$/i.test(b.getAttribute('aria-label') || (b.querySelector('svg') && b.querySelector('svg').getAttribute('aria-label')) || ''));
+    if (!p || !x) return;
+    p.style.transition = 'transform 0.22s ease-in';
+    p.style.transform = 'translateY(100%)';
+    p.classList.add('calm-closing');
+    setTimeout(() => x.click(), 200);
+  }
+  if (MODE === 'main') {
+    let y0 = null, dy = 0, t0 = 0;
+    // A tap on the dimmed page above closes it, like any sheet.
+    document.addEventListener('click', (e) => {
+      const p = shareOn && sharePanel();
+      if (!p || !e.isTrusted || e.clientY >= p.getBoundingClientRect().top) return;
+      e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      closeShare();
+    }, true);
+    document.addEventListener('touchstart', (e) => {
+      const p = shareOn && sharePanel(); y0 = null;
+      if (!p || e.touches.length !== 1) return;
+      const y = e.touches[0].clientY - p.getBoundingClientRect().top;
+      if (y >= 0 && y < 74) { y0 = e.touches[0].clientY; dy = 0; t0 = Date.now(); }
+    }, { passive: true, capture: true });
+    document.addEventListener('touchmove', (e) => {
+      if (y0 === null) return;
+      dy = Math.max(0, e.touches[0].clientY - y0);
+      const p = sharePanel(); if (p) { p.style.transition = 'none'; p.style.animation = 'none'; p.style.transform = 'translateY(' + dy + 'px)'; }
+    }, { passive: true, capture: true });
+    const end = (e) => {
+      if (y0 === null) return;
+      y0 = null;
+      if (e.type === 'touchend' && (dy > 120 || (dy > 30 && dy / (Date.now() - t0) > 0.5))) return closeShare();
+      const p = sharePanel(); if (p && dy) { p.style.transition = 'transform 0.25s ease-out'; p.style.transform = 'none'; }
+    };
+    document.addEventListener('touchend', end, { passive: true, capture: true });
+    document.addEventListener('touchcancel', end, { passive: true, capture: true });
+  }
+
+  // ---- Chat bubbles: mine or theirs, voice messages (looks in calm.css) --------
+  function styleChat() {
+    if (route !== 'thread') return;
+    for (const b of document.querySelectorAll('[role="article"] [role="presentation"]:not([data-calm-b])')) {
+      const r = b.getBoundingClientRect();
+      if (!r.width) continue;
+      const row = b.closest('[role="article"]').getBoundingClientRect();
+      // Text runs wider before it wraps, like in the app: Instagram keeps an
+      // empty strip for mouse buttons beside every message.
+      if (b.querySelector(':scope > span')) {
+        const art = b.closest('[role="article"]');
+        for (const side of art.parentElement.children) {
+          if (side !== art && !side.contains(art) && Math.abs(side.offsetWidth - 96) < 12) side.setAttribute('data-calm-side', '');
+        }
+      }
+      b.setAttribute('data-calm-b', innerWidth - Math.max(r.right, row.right) < 30 && r.left > 60 ? 'out' : 'in');
+    }
+    for (const t of document.querySelectorAll('[role="article"] [role="timer"]:not([data-calm-voice])')) {
+      t.setAttribute('data-calm-voice', '');
+      const bubble = t.closest('[role="presentation"]');
+      if (!bubble) continue;
+      bubble.setAttribute('data-calm-v', '');
+      // Playing = the wave moves. Instagram's button doesn't say so itself.
+      const wave = bubble.querySelector('[role="slider"]');
+      if (!wave) continue;
+      let timer = 0, quietUntil = 0;
+      const stop = () => { clearTimeout(timer); bubble.removeAttribute('data-calm-playing'); };
+      new MutationObserver(() => {
+        if (Date.now() < quietUntil) return;
+        bubble.setAttribute('data-calm-playing', '');
+        clearTimeout(timer); timer = setTimeout(stop, 700);
+      }).observe(wave, { attributes: true, subtree: true, attributeFilter: ['style'] });
+      bubble.addEventListener('click', (e) => {
+        const b = e.target.closest('[role="button"][aria-label]');
+        if (b && bubble.hasAttribute('data-calm-playing')) { quietUntil = Date.now() + 400; stop(); }
+      }, true);
+    }
+  }
+
+  // ---- Messages: hold for the menu, pull sideways to reply ---------------------
+  // Instagram's web hides tiny mouse buttons beside every message. We draw the
+  // app's menu ourselves and press those buttons, so Instagram does the work.
+  const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  const buttonsOf = (root) => [...root.querySelectorAll('[role="button"], button')];
+  function messageButton(art, re) {
+    const group = art.parentElement && art.parentElement.querySelector('[role="group"]');
+    return group ? buttonsOf(group).find((b) => re.test(b.getAttribute('aria-label') || '')) : null;
+  }
+  const REACT = /^(reakc|react)/i, REPLY = /^(odpov|reply)/i, MORE = /^(další možnosti|more)/i;
+  const buzz = () => post({ type: 'haptic' });
+
+  /// Presses `button` and returns the popover it opens (kept out of sight).
+  async function popover(button, isIt) {
+    const old = new Set(document.querySelectorAll('[role="dialog"], [role="menu"]'));
+    button.click();
+    for (let i = 0; i < 160; i++) { // photos and voice messages take a while
+      await nap(30);
+      const p = [...document.querySelectorAll('[role="dialog"], [role="menu"]')].find((d) => !old.has(d) && isIt(d));
+      if (p) return p;
+    }
+    return null;
+  }
+  async function closePopover(p, button) {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    await nap(60);
+    if (p && p.isConnected && button) button.click();
+    for (let i = 0; i < 20 && p && p.isConnected; i++) await nap(30);
+  }
+
+  const RED = /zrušit odesl|odstranit|nahlásit|unsend|remove|delete|report/i;
+  const labelOf = (b) => { const s = [...b.querySelectorAll('span')].find((x) => x.textContent.trim() && !x.querySelector('svg')); return (s || b).textContent.trim(); };
+  const readItems = (p) => buttonsOf(p).map((b) => ({ label: labelOf(b), icon: (b.querySelector('svg') || {}).outerHTML || '' })).filter((x) => x.label);
+  const knownItems = { in: null, out: null };
+  const loaded = (p) => { const l = readItems(p); return l.length > 0 && !l.some((x) => /^(načítá|loading)/i.test(x.label)); };
+  const ARROW = '<svg viewBox="0 0 24 24"><path d="M9.500 5 3.500 11l6 6M4 11h10.500a6 6 0 0 1 6 6v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+  let menu = null;
+  function closeMenu(fast) {
+    if (!menu) return;
+    const m = menu; menu = null;
+    m.classList.add('calm-out');
+    setTimeout(() => m.remove(), fast ? 120 : 200);
+  }
+  function openMenu(art) {
+    if (menu) return;
+    const react = messageButton(art, REACT), reply = messageButton(art, REPLY), more = messageButton(art, MORE);
+    if (!react && !reply && !more) return;
+    buzz();
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    const r = art.getBoundingClientRect();
+    const mine = innerWidth - r.right < r.left;
+    const side = mine ? 'out' : 'in';
+    const el = document.createElement('div');
+    el.className = 'calm-menu ' + (mine ? 'calm-mine' : 'calm-theirs');
+    const copy = document.createElement('div'); copy.className = 'calm-menu-msg';
+    const twin = art.cloneNode(true);
+    copy.appendChild(twin);
+    // The wave of a voice message is an SVG mask: the copy needs its own ids.
+    for (const n of twin.querySelectorAll('[id]')) {
+      const id = n.id; n.id = id + '-calm';
+      for (const u of twin.querySelectorAll('*')) for (const at of [...u.attributes]) {
+        if (at.value === '#' + id) u.setAttribute(at.name, '#' + id + '-calm');
+        else if (at.value.includes('#' + id + ')') || at.value.includes('#' + id + '"')) u.setAttribute(at.name, at.value.split('#' + id).join('#' + id + '-calm'));
+      }
+    }
+    // Instagram rounds bubbles by their place in the list, which the copy left.
+    const from = art.querySelectorAll('*'), to = twin.querySelectorAll('*');
+    for (let i = 0; i < from.length && i < 200; i++) {
+      const c = getComputedStyle(from[i]);
+      if (c.borderRadius === '0px') continue;
+      to[i].style.setProperty('border-radius', c.borderRadius, 'important');
+      // WebKit paints the copy with square corners unless it is cut out.
+      if (c.overflowY === 'hidden') to[i].style.setProperty('clip-path', 'inset(0 round ' + c.borderRadius + ')', 'important');
+    }
+    const pill = document.createElement('div'); pill.className = 'calm-menu-pill';
+    const list = document.createElement('div'); list.className = 'calm-menu-list';
+    el.append(copy, pill, list);
+    menu = el;
+
+    // Everything has to fit: a tall photo shrinks, the message moves if needed.
+    const H = (window.visualViewport ? visualViewport.height : innerHeight), top = 12, bottom = 40;
+    const place = () => {
+      const listH = list.scrollHeight + 2, free = H - top - bottom - 54 - 20 - listH;
+      const k = Math.min(1, Math.max(0.3, free / r.height)), h = r.height * k;
+      const y = Math.min(Math.max(r.top, top + 64), H - bottom - listH - 10 - h);
+      copy.style.transform = 'translateY(' + (y - r.top) + 'px) scale(' + k + ')';
+      pill.style.top = (y - 64) + 'px';
+      list.style.top = (y + h + 10) + 'px';
+    };
+    Object.assign(copy.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px', transformOrigin: mine ? '100% 0' : '0 0' });
+
+    const run = async (work) => {
+      closeMenu(true);
+      html.classList.add('calm-busy');
+      try { await work(); } finally { html.classList.remove('calm-busy'); }
+    };
+    if (react) {
+      for (const e of ['❤️', '😂', '😮', '😢', '😡', '👍']) {
+        const b = document.createElement('button'); b.textContent = e;
+        b.onclick = () => run(async () => {
+          const p = await popover(react, (d) => buttonsOf(d).some((x) => x.textContent.trim() === '😂'));
+          const hit = p && buttonsOf(p).find((x) => x.textContent.trim().replace(/\ufe0f/g, '') === e.replace(/\ufe0f/g, ''));
+          if (hit) hit.click(); else { await closePopover(p, react); post({ type: 'blocked', reason: 'Reakci se nepodařilo přidat' }); }
+          await nap(250);
+        });
+        pill.appendChild(b);
+      }
+      const plus = document.createElement('button'); plus.className = 'calm-plus'; plus.textContent = '+';
+      plus.setAttribute('aria-label', 'Další emoji');
+      plus.onclick = () => run(async () => {
+        const p = await popover(react, (d) => buttonsOf(d).some((x) => x.textContent.trim() === '😂'));
+        const all = p && buttonsOf(p).find((x) => /emoji/i.test(x.getAttribute('aria-label') || (x.querySelector('svg') && x.querySelector('svg').getAttribute('aria-label')) || ''));
+        if (all) all.click();
+      });
+      pill.appendChild(plus);
+    } else pill.remove();
+
+    let filledAt = 0;
+    const add = (label, icon, act) => {
+      const b = document.createElement('button');
+      if (RED.test(label)) b.className = 'calm-red';
+      const i = document.createElement('i'); i.innerHTML = icon; // Instagram's own icon markup
+      const t = document.createElement('span'); t.textContent = label === 'Translate' ? 'Přeložit' : label;
+      b.append(i, t); b.onclick = act; list.appendChild(b);
+    };
+    const fill = (items) => {
+      list.textContent = ''; filledAt = Date.now();
+      if (reply) add('Odpovědět', ARROW, () => { closeMenu(true); startReply(reply); });
+      list.classList.toggle('calm-wait', !items); // keeps its place, shown once we know what this message allows
+      for (const it of items || knownItems[side] || Array(5).fill({ label: '\u00a0', icon: '' })) add(it.label, it.icon, () => run(async () => {
+        const p = await popover(more, (d) => readItems(d).some((x) => x.label === it.label));
+        const hit = p && buttonsOf(p).find((x) => labelOf(x) === it.label);
+        if (hit) hit.click(); else await closePopover(p, more);
+      }));
+      place();
+    };
+    document.body.appendChild(el);
+    fill(null);
+    // The finger that opened the menu is still down, and lifting it may count as
+    // a click on whatever row is under it by now. Only a touch that began on the
+    // open menu may press anything, and only the very button it began on.
+    let pressed = null; // nor one that lands just as the rows change
+    el.addEventListener('touchstart', (e) => { pressed = e.touches.length === 1 && Date.now() - filledAt > 300 ? (e.target.closest('button') || el) : null; }, { passive: true, capture: true });
+    el.addEventListener('click', (e) => {
+      const hit = e.target.closest('button') || el, ok = pressed === hit && hit.isConnected;
+      pressed = null;
+      if (ok && hit !== el) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (ok) closeMenu();
+    }, true);
+    el.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+
+    // What can be done with this very message: ask Instagram, out of sight.
+    if (more) (async () => {
+      html.classList.add('calm-busy');
+      setTimeout(() => { if (menu === el && list.classList.contains('calm-wait')) fill([]); }, 900); // at least the reply
+      const p = await popover(more, loaded);
+      const items = p ? readItems(p) : null;
+      await closePopover(p, more);
+      html.classList.remove('calm-busy');
+      if (items) knownItems[side] = items;
+      if (menu === el) fill(items || []);
+    })(); else fill([]);
+  }
+
+  function startReply(reply) {
+    reply.click();
+    // Right here, while iOS still counts it as your touch: brings up the keyboard.
+    const field = [...document.querySelectorAll('[role="textbox"][contenteditable="true"], textarea')].pop();
+    if (field) field.focus();
+  }
+
+  if (MODE === 'main') {
+    let g = null, swallow = 0;
+    const THRESHOLD = 52;
+    const drop = () => { if (g) { clearTimeout(g.timer); g = null; } };
+    document.addEventListener('touchstart', (e) => {
+      drop();
+      if (route !== 'thread' || menu || e.touches.length !== 1 || !e.target.closest) return;
+      const art = e.target.closest('[role="article"]');
+      if (!art || !art.parentElement || !art.parentElement.querySelector('[role="group"]')) return;
+      const t = e.touches[0];
+      g = { art, x: t.clientX, y: t.clientY, dx: 0, mode: null, armed: false, slider: !!e.target.closest('[role="slider"]') };
+      const mine = g;
+      g.timer = setTimeout(() => { if (g === mine && !g.mode) { swallow = Date.now() + 1500; g = null; openMenu(art); } }, 380);
+    }, { passive: true, capture: true });
+    document.addEventListener('touchmove', (e) => {
+      if (!g) return;
+      const t = e.touches[0], dx = t.clientX - g.x, dy = t.clientY - g.y;
+      if (!g.mode) {
+        if (Math.hypot(dx, dy) < 9) return;
+        clearTimeout(g.timer);
+        if (g.slider || g.x < 24 || Math.abs(dx) < Math.abs(dy) * 1.4) return drop();
+        const r = g.art.getBoundingClientRect();
+        g.sign = Math.sign(dx);
+        // To the right for everyone; your own messages also to the left.
+        if (g.sign < 0 && innerWidth - r.right > r.left) return drop();
+        g.mode = 'reply';
+        g.icon = document.createElement('div'); g.icon.className = 'calm-reply-icon'; g.icon.innerHTML = ARROW;
+        g.icon.style.top = (r.top + r.height / 2 - 15) + 'px';
+        g.icon.style.left = (g.sign > 0 ? Math.max(8, r.left + 4) : innerWidth - 42) + 'px';
+        document.body.appendChild(g.icon);
+        g.art.style.transition = 'none';
+      }
+      const d = Math.max(0, dx * g.sign), pull = d < 70 ? d : 70 + (d - 70) * 0.2;
+      g.art.style.transform = 'translateX(' + pull * g.sign + 'px)';
+      const armed = pull >= THRESHOLD;
+      if (armed && !g.armed) buzz();
+      g.armed = armed;
+      g.icon.style.opacity = Math.min(1, pull / THRESHOLD);
+      g.icon.style.transform = 'scale(' + (armed ? 1 : 0.6 + 0.3 * pull / THRESHOLD) + ')';
+    }, { passive: true, capture: true });
+    const end = (e) => {
+      if (Date.now() < swallow && menu) { if (e.cancelable) e.preventDefault(); swallow = 0; return; }
+      if (!g) return;
+      const s = g; drop();
+      if (s.mode !== 'reply') return;
+      if (e.cancelable) e.preventDefault(); // not a tap
+      s.art.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1.2)';
+      s.art.style.transform = '';
+      setTimeout(() => { s.art.style.transition = ''; }, 260);
+      s.icon.style.opacity = 0; setTimeout(() => s.icon.remove(), 200);
+      const reply = e.type === 'touchend' && s.armed && messageButton(s.art, REPLY);
+      if (reply) startReply(reply);
+    };
+    document.addEventListener('touchend', end, { passive: false, capture: true });
+    document.addEventListener('touchcancel', end, { passive: false, capture: true });
+  }
+
+  // Stickers and GIFs: Instagram's floating card becomes a sheet. An empty one
+  // slides up at once; the real one takes its place when it is ready.
+  let stkGhost = null;
+  function endStickerWait() {
+    html.classList.remove('calm-stk-wait');
+    if (stkGhost) { stkGhost.remove(); stkGhost = null; }
+  }
+  document.addEventListener('click', (e) => {
+    if (MODE !== 'main' || route !== 'thread' || !e.target.closest) return;
+    const b = e.target.closest('[role="button"], button');
+    if (!b || !b.querySelector('svg[aria-label*="GIF"]') || b.closest('[role="dialog"]')) return;
+    if (stkGhost || document.querySelector('[data-calm-stk]')) return;
+    html.classList.add('calm-stk-wait');
+    stkGhost = document.createElement('div'); stkGhost.className = 'calm-stk-ghost';
+    document.body.appendChild(stkGhost);
+    const mine = stkGhost;
+    setTimeout(() => { if (stkGhost === mine) endStickerWait(); }, 4000);
+  }, true);
+  function styleStickers() {
+    if (route !== 'thread') return;
+    for (const d of document.querySelectorAll('[role="dialog"]:not([data-calm-stk])')) {
+      if (!d.querySelector('input[placeholder*="amolep"], input[placeholder*="GIPHY"], input[placeholder*="ticker"], input[placeholder*="GIF"]')) continue;
+      d.setAttribute('data-calm-stk', '');
+      let box = d; while (box.parentElement && box.parentElement !== document.body && getComputedStyle(box).position !== 'fixed') box = box.parentElement;
+      if (getComputedStyle(box).position === 'fixed') box.setAttribute('data-calm-stickers', '');
+      const g = stkGhost; // let the slide finish first
+      if (g) setTimeout(() => { if (stkGhost === g) endStickerWait(); }, 320);
+    }
+  }
+
   function reportChrome(force) {
     if (MODE !== 'main') return;
     immersive = computeImmersive();
-    const bar = !immersive && route !== 'thread';
-    const key = immersive + '/' + bar;
-    if (key !== lastChrome || force) { lastChrome = key; post({ type: 'chrome', immersive, bar }); }
+    const dim = !!shareDialog() || !!ghost;
+    const bar = !immersive && route !== 'thread' && !dim;
+    const key = immersive + '/' + bar + '/' + dim;
+    if (key !== lastChrome || force) { lastChrome = key; post({ type: 'chrome', immersive, bar, dim }); }
   }
   window.__calmReportChrome = reportChrome;
 
   // ---- Processing ------------------------------------------------------------
   function scanText(root) {
+    // Messages are people's own words ("Vzhled", "Přidat účet"...): never hidden.
+    if (route === 'thread' || route === 'direct') return;
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const cont = route === 'feed' ? feedContainer() : null;
     let n;
@@ -757,10 +1447,14 @@
       if (matches(P.openApp, t)) { hide(el.closest('a, button, [role="button"]') || el); continue; }
 
       if (route === 'feed' && cont) {
-        if (!feedEnded && (matches(P.caughtUp, t) || matches(P.suggestedPosts, t))) {
+        const art = el.closest('article');
+        // Inside a post these words can be somebody's caption.
+        if (!art && !feedEnded && (matches(P.caughtUp, t) || matches(P.suggestedPosts, t))) {
           endFeedAt(cont.contains(el) ? itemIn(cont, el) : el, '"' + t + '"'); continue;
         }
-        if (matches(P.sponsored, t) || matches(P.suggested, t)) {
+        // The "Sponsored" label sits in the post's header, right at its top.
+        if ((matches(P.sponsored, t) || matches(P.suggested, t)) &&
+            (!art || el.getBoundingClientRect().top - art.getBoundingClientRect().top < 90)) {
           const item = cont.contains(el) ? itemIn(cont, el) : el.closest('article');
           if (item) mask(item, 'Skryto 🙂');
         }
@@ -771,11 +1465,15 @@
   }
 
   function processNode(node) {
+    if (node.nodeType === 3 && node.parentElement) { scanText(node.parentElement); return; }
     if (node.nodeType !== 1 || node.classList.contains('calm-end')) return;
     if (route === 'feed') {
       const cont = feedContainer();
       const arts = node.tagName === 'ARTICLE' ? [node] : node.querySelectorAll('article');
       for (const art of arts) processFeedArticle(cont, art);
+      // The date or reel link can arrive after its post did.
+      const host = arts.length ? null : node.closest('article');
+      if (host) processFeedArticle(cont, host);
       if (feedEnded && cont && cont.contains(node) && cutoffEl && cutoffEl.isConnected &&
           (cutoffEl.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) {
         (itemIn(cont, node) || node).classList.add('calm-after');
@@ -795,10 +1493,10 @@
       if (!/^(zpět|back|předchozí)$/i.test(svg.getAttribute('aria-label') || '')) continue;
       const r = svg.getBoundingClientRect();
       if (r.top > 140 || r.left > 120 || r.width === 0) continue;
-      if (svg.classList.contains('calm-hidden')) continue;
+      if (svg.closest('.calm-root-only')) continue;
       const btn = svg.closest('a, button, [role="button"], [role="link"]');
       // Just the arrow: the feed's "< Sledují" is one button with the title.
-      if (btn && !btn.textContent.trim()) hide(btn); else hide(svg);
+      (btn && !btn.textContent.trim() ? btn : svg).classList.add('calm-root-only');
       dbg('root back arrow hidden');
     }
   }
@@ -815,6 +1513,8 @@
       if (r.top > 130 || r.width === 0 || svg.classList.contains('calm-hidden')) continue;
       const btn = svg.closest('button, [role="button"], a');
       if (!btn) continue;
+      // Only the title. Other profiles' "Following ˅" button scrolls up here too.
+      if (!inbox && !(btn.textContent || '').trim().toLowerCase().startsWith(c[0].toLowerCase())) continue;
       svg.classList.add('calm-hidden');
       btn.style.pointerEvents = 'none';
       // Same title size as in the chats.
@@ -868,19 +1568,51 @@
   }
 
   // Tell the app when real content is on screen (it hides the loading cover).
-  let readySent = false;
+  let readySent = false, mainSince = 0;
   function checkReady() {
-    if (readySent) return;
+    if (readySent || MODE === 'comments') return; // the sheet reports itself
     const splash = document.getElementById('splash-screen');
     const splashVisible = splash && splash.getBoundingClientRect().height > 0 &&
       getComputedStyle(splash).display !== 'none';
     if (!splashVisible && document.querySelector('main, [role="main"], form, article')) {
+      // The feed counts once it has posts (or after a while without any).
+      if (!mainSince) { mainSince = Date.now(); setTimeout(checkReady, 1600); }
+      if (route === 'feed' && !document.querySelector('main article') && Date.now() - mainSince < 1500) return;
       readySent = true;
+      hideBottomChrome(); hideRootBack(); hideAccountSwitcher();
       requestAnimationFrame(() => post({ type: 'ready' }));
     }
   }
 
   // SPA route changes.
+  // Sideways drags on the grid belong to us, up and down to the page. Declared
+  // up front, so the touch listeners can be passive and scrolling stays smooth.
+  function prepareProfile() {
+    styleProfile();
+    const panel = profileUser() && profilePanel(profileTabs());
+    if (panel && panel.style.touchAction !== 'pan-y') panel.style.touchAction = 'pan-y';
+    // No empty slot in the tab row where the Reels tab was.
+    hideReelsSlot();
+  }
+  // Both run before the page is painted, so neither is ever seen.
+  function hideWebBar() {
+    if (MODE !== 'main' || route === 'thread') return;
+    for (const a of document.querySelectorAll('a[href="/direct/inbox/"]')) {
+      if (a.closest('.calm-hidden')) continue;
+      if (a.getBoundingClientRect().top > innerHeight - 120) { hideBottomChrome(); return; }
+    }
+  }
+  function hideReelsSlot() {
+    const user = profileUser();
+    if (!user) return;
+    const others = 'a[href$="/tagged/"], a[href$="/reposts/"]';
+    for (const a of document.querySelectorAll('a[href="/' + user + '/reels/"]')) {
+      if (a.parentElement && a.parentElement.closest('.calm-hidden')) continue;
+      let slot = a;
+      for (let i = 0; i < 4 && slot.parentElement && !slot.parentElement.querySelector(others); i++) slot = slot.parentElement;
+      if (slot !== a && slot.parentElement && slot.parentElement.querySelector(others)) hide(slot);
+    }
+  }
   const afterRoute = () => { fullPass(); pauseOrphans(); reportChrome(); enterTab(); };
   const onRoute = () => { if (updateRoute()) requestAnimationFrame(afterRoute); };
   for (const k of ['pushState', 'replaceState']) {
@@ -891,13 +1623,14 @@
 
   let chromeQueued = false;
   new MutationObserver((records) => {
+    watchShare(); styleChat(); styleStickers(); styleProfile(); hideReelsSlot(); hideWebBar();
     if (updateRoute()) { afterRoute(); checkReady(); return; }
     let removed = false;
     for (const r of records) {
       for (const n of r.addedNodes) processNode(n);
       if (r.removedNodes.length) removed = true;
     }
-    if (removed) pauseOrphans();
+    if (removed) { pauseOrphans(); recheckFeedEnd(); }
     checkReady();
     if (!chromeQueued) {
       // Layout-reading work, at most a few times per second.
@@ -924,7 +1657,14 @@
     window.__calmSetDark = (on) => { set(on); requestAnimationFrame(reportBg); };
   }
   setTimeout(reportBg, 300);
-  setInterval(() => { if (playing.size) pauseOrphans(); if (pagers.size || immersive) reportChrome(); reportBg(); }, 1000);
+  let ticks = 0;
+  setInterval(() => {
+    for (const el of pagers) if (!el.isConnected) pagers.delete(el);
+    prepareProfile(); recheckFeedEnd();
+    if (feedEnded) { placeEndCard(); clampFeed(); }
+    if (playing.size) pauseOrphans(); if (pagers.size || immersive) reportChrome();
+    if (ticks++ % 5 === 0) reportBg();
+  }, 1000);
 
   updateRoute();
   fullPass();

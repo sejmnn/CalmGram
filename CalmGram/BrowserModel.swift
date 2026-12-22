@@ -38,9 +38,11 @@ enum AppTab: String, CaseIterable, Identifiable {
 final class BrowserModel {
     /// The reel shown in the isolated sheet (sent in a chat, or on someone's profile).
     var reel: ReelItem?
+    var comments: CommentsItem?
+    var commentsReady = false
     var toastText: String?
     var selectedTab: AppTab = .home {
-        didSet { if oldValue != selectedTab { tabChanged() } }
+        didSet { if oldValue != selectedTab { tabChanged(from: oldValue) } }
     }
     /// A story or reel viewer is open: black, no tab bar, no status bar.
     var immersive = false
@@ -87,69 +89,125 @@ final class BrowserModel {
     /// Recolors every page in place: no reload, no white flash.
     func applyAppearance() {
         let dark = effectiveDark
+        if dark != snapshotsDark { loadSnapshots() }
         for (tab, web) in webViews {
             CalmWebView.installScripts(web.configuration.userContentController, mode: .tab(tab), dark: dark)
             web.evaluateJavaScript("window.__calmSetDark && window.__calmSetDark(\(dark))")
         }
     }
+    /// The page shows a sheet of its own (sharing): the status bar area dims too.
+    var dimmed = false
     /// The tab bar hides inside a chat thread and in viewers, like the real app.
     var showsTabBar = true
     /// Tabs whose page has drawn real content at least once.
-    var readyTabs: Set<AppTab> = [] {
-        didSet {
-            // Keep the "last screen" pictures fresh even if the app gets killed.
-            if readyTabs.count > oldValue.count {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.saveSnapshots() }
-            }
-            // Home is up: quietly load the other tabs so they open instantly.
-            if readyTabs.contains(.home), loadedTabs.count < AppTab.allCases.count, !prewarmQueued {
-                prewarmQueued = true
-                let session = session
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+    private(set) var readyTabs: Set<AppTab> = []
+    /// Tabs whose first page could not be loaded (offline): they show a retry screen.
+    private(set) var failedTabs: Set<AppTab> = []
+
+    func tabReady(_ tab: AppTab) {
+        failedTabs.remove(tab)
+        guard !readyTabs.contains(tab) else { return }
+        readyTabs.insert(tab)
+        let session = session
+        // Keep the "last screen" pictures fresh even if the app gets killed.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.session == session else { return }
+            self.saveSnapshot(of: tab)
+        }
+        // Home is up: load the others one by one so they open instantly.
+        if tab == .home {
+            for (i, other) in [AppTab.messages, .profile, .search].enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8 + Double(i) * 1.2) { [weak self] in
                     guard let self, self.session == session else { return }
-                    self.loadedTabs = Set(AppTab.allCases)
+                    self.loadedTabs.insert(other)
                 }
             }
         }
     }
-    @ObservationIgnored private var prewarmQueued = false
+
+    /// The page of a tab died or never came: back to the loading (or retry) screen.
+    func tabLost(_ tab: AppTab, failed: Bool) {
+        readyTabs.remove(tab)
+        if failed { failedTabs.insert(tab) }
+        if tab == selectedTab { setImmersive(false); showsTabBar = true }
+    }
+
+    func retry(_ tab: AppTab) {
+        failedTabs.remove(tab)
+        guard let web = webViews[tab] else { return }
+        web.load(URLRequest(url: rootURL(for: tab)))
+    }
+
+    func retryFailedTabs() { failedTabs.forEach(retry) }
 
     // MARK: Last-screen pictures
     // At launch (or after switching accounts) each tab shows what it looked like
     // last time while Instagram loads, instead of an empty loading screen.
 
     private(set) var snapshots: [AppTab: UIImage] = [:]
+    @ObservationIgnored private var snapshotsDark = false
 
-    init() { loadSnapshots() }
-
-    private func snapshotURL(_ tab: AppTab, account: String) -> URL {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        return dir.appendingPathComponent("snap-\(account)-\(tab.rawValue).jpg")
+    init() {
+        cleanSnapshots()
+        loadSnapshots()
+        finishInterruptedSwitch()
     }
 
-    func loadSnapshots() {
+    private static let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+
+    private func snapshotURL(_ tab: AppTab, account: String, dark: Bool) -> URL {
+        Self.caches.appendingPathComponent("snap-\(account)-\(tab.rawValue)-\(dark ? "dark" : "light").jpg")
+    }
+
+    /// Pictures of removed accounts (or older versions) don't stay on the phone.
+    private func cleanSnapshots() {
+        let valid = Set(accounts.flatMap { a in AppTab.allCases.flatMap { t in
+            [true, false].map { snapshotURL(t, account: a.id, dark: $0).lastPathComponent }
+        } + [avatarFile(a.id).lastPathComponent] })
+        for file in (try? FileManager.default.contentsOfDirectory(at: Self.caches, includingPropertiesForKeys: nil)) ?? []
+        where ["snap-", "avatar-"].contains(where: file.lastPathComponent.hasPrefix) && !valid.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    private func loadSnapshots() {
         var out: [AppTab: UIImage] = [:]
+        snapshotsDark = effectiveDark
         for tab in AppTab.allCases {
-            if let img = UIImage(contentsOfFile: snapshotURL(tab, account: currentAccountID).path) { out[tab] = img }
+            let url = snapshotURL(tab, account: currentAccountID, dark: effectiveDark)
+            if let img = UIImage(contentsOfFile: url.path) { out[tab] = img }
         }
         snapshots = out
+        avatar = UIImage(contentsOfFile: avatarFile(currentAccountID).path)
     }
 
-    /// Pictures of every tab that shows real content (not while a viewer is open).
-    func saveSnapshots(completion: (() -> Void)? = nil) {
-        let account = currentAccountID
-        let group = DispatchGroup()
-        for (tab, web) in webViews where readyTabs.contains(tab) && !immersive && reel == nil {
-            guard !(web.url?.path ?? "").hasPrefix("/accounts") else { continue }
-            group.enter()
-            web.takeSnapshot(with: nil) { [weak self] image, _ in
-                if let self, let data = image?.jpegData(compressionQuality: 0.75) {
-                    try? data.write(to: self.snapshotURL(tab, account: account), options: .atomic)
-                }
-                group.leave()
-            }
+    /// A picture of the tab's main page (never of an open chat, story or login).
+    func saveSnapshot(of tab: AppTab, completion: (() -> Void)? = nil) {
+        guard let web = webViews[tab], readyTabs.contains(tab), !immersive, reel == nil, isAtRoot(tab) else {
+            completion?(); return
         }
-        group.notify(queue: .main) { completion?() }
+        let url = snapshotURL(tab, account: currentAccountID, dark: effectiveDark)
+        let session = session, dark = effectiveDark
+        web.takeSnapshot(with: nil) { [weak self] image, _ in
+            if let image {
+                if let self, self.session == session, self.effectiveDark == dark { self.snapshots[tab] = image }
+                // Encoding takes tens of ms: not on the main thread.
+                DispatchQueue.global(qos: .utility).async {
+                    try? image.jpegData(compressionQuality: 0.75)?.write(to: url, options: [.atomic, .completeFileProtection])
+                }
+            }
+            completion?()
+        }
+    }
+
+    /// Whether a tab shows its own first page (feed, inbox, your profile...).
+    func isAtRoot(_ tab: AppTab) -> Bool {
+        Self.samePath(webViews[tab]?.url, rootURL(for: tab))
+    }
+
+    static func samePath(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b else { return false }
+        return NavigationGuard.pathComponents(a) == NavigationGuard.pathComponents(b)
     }
 
     /// Tabs whose web view exists. Others are created on first visit.
@@ -171,7 +229,8 @@ final class BrowserModel {
     /// Changes on every account switch: the web views are rebuilt.
     private(set) var session = 0
     var username: String? { accounts.first { $0.id == currentAccountID }?.username }
-    @ObservationIgnored private var switching = false
+    /// Between two accounts: no web view may exist while the cookies are swapped.
+    private(set) var switching = false
 
     private static func loadAccounts() -> [Account] {
         if let data = UserDefaults.standard.data(forKey: "calm.accounts"),
@@ -191,19 +250,55 @@ final class BrowserModel {
         switching = true
         let from = currentAccountID
         Task { @MainActor in
-            await withCheckedContinuation { done in saveSnapshots { done.resume() } }
-            await CookieVault.swap(saveAs: from, restore: id)
+            saveSnapshot(of: selectedTab)
+            try? await Task.sleep(for: .milliseconds(150))
+            // The old pages go first: a request still running could otherwise
+            // write the old account's cookies over the new one's.
+            tearDownWebViews()
+            try? await Task.sleep(for: .milliseconds(350))
+            guard await CookieVault.store(as: from) else {
+                finishSwitch()
+                showToast("Účet se nepodařilo přepnout")
+                return
+            }
+            // From here on a killed app can finish the switch at the next launch.
+            UserDefaults.standard.set(id, forKey: Self.switchingKey)
+            await CookieVault.restore(id)
             currentAccountID = id
             saveAccounts()
-            rebuildWebViews()
-            switching = false
+            UserDefaults.standard.removeObject(forKey: Self.switchingKey)
+            finishSwitch()
             showToast(username.map { "Účet \($0)" } ?? "Přihlas se k novému účtu")
+        }
+    }
+
+    private static let switchingKey = "calm.switchingTo"
+
+    /// The app was killed in the middle of a switch: complete it before loading anything.
+    private func finishInterruptedSwitch() {
+        guard let id = UserDefaults.standard.string(forKey: Self.switchingKey) else { return }
+        guard accounts.contains(where: { $0.id == id }) else {
+            UserDefaults.standard.removeObject(forKey: Self.switchingKey); return
+        }
+        switching = true
+        loadedTabs = []
+        Task { @MainActor in
+            await CookieVault.restore(id)
+            currentAccountID = id
+            saveAccounts()
+            UserDefaults.standard.removeObject(forKey: Self.switchingKey)
+            finishSwitch()
         }
     }
 
     /// No cookies: Instagram shows its login page.
     func addAccount() {
         guard !switching else { return }
+        // An entry nobody logged in to yet is reused instead of piling up.
+        if let empty = accounts.first(where: { $0.username == nil }) {
+            switchAccount(to: empty.id)
+            return
+        }
         let account = Account(id: UUID().uuidString, username: nil)
         accounts.append(account)
         switchAccount(to: account.id)
@@ -211,29 +306,37 @@ final class BrowserModel {
 
     /// Forgets another account (logs it out on this phone).
     func removeAccount(_ id: String) {
-        guard id != currentAccountID, let index = accounts.firstIndex(where: { $0.id == id }) else { return }
+        guard id != currentAccountID, !switching, let index = accounts.firstIndex(where: { $0.id == id }) else { return }
         accounts.remove(at: index)
         saveAccounts()
         CookieVault.delete(id)
+        cleanSnapshots()
     }
 
-    private func rebuildWebViews() {
+    private func tearDownWebViews() {
+        session += 1 // callbacks of the old pages are ignored from now on
         webViews.values.forEach { $0.pauseAllMediaPlayback(); $0.stopLoading() }
         webViews.removeAll()
         pendingURL.removeAll()
         reel = nil
+        comments = nil
         readyTabs = []
-        prewarmQueued = false
-        loadSnapshots()
-        loadedTabs = [.home]
+        failedTabs = []
+        loadedTabs = []
         selectedTab = .home
         setImmersive(false)
         showsTabBar = true
-        session += 1
+    }
+
+    private func finishSwitch() {
+        loadSnapshots()
+        loadedTabs = [.home]
+        switching = false
     }
 
     @ObservationIgnored var webViews: [AppTab: WKWebView] = [:]
     @ObservationIgnored weak var reelWebView: WKWebView?
+    @ObservationIgnored weak var commentsWebView: WKWebView?
 
     // MARK: Volume buttons turn the sound on
     // Videos start muted (good). Pressing volume up unmutes what's playing,
@@ -242,33 +345,73 @@ final class BrowserModel {
     @ObservationIgnored private var volumeObservation: NSKeyValueObservation?
     @ObservationIgnored private var lastVolume: Float = AVAudioSession.sharedInstance().outputVolume
 
+    /// Sound was turned on with the volume button; lasts until the app is left.
+    @ObservationIgnored private var soundIsOn = false
+    @ObservationIgnored private var lastRouteChange = Date.distantPast
+
     func watchVolumeButtons() {
+        guard volumeObservation == nil else { return }
         let session = AVAudioSession.sharedInstance()
         try? session.setActive(true)
         lastVolume = session.outputVolume
         volumeObservation = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
             guard let new = change.newValue else { return }
-            DispatchQueue.main.async {
+            // A moment later, so a route change that caused this is known by then.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 guard let self else { return }
-                let up = new > self.lastVolume || new >= 0.999
+                let up = new > self.lastVolume
                 self.lastVolume = new
-                if up { self.soundOn() }
+                // Plugging in headphones changes the volume too: that's not a button press.
+                if up, UIApplication.shared.applicationState == .active, Date().timeIntervalSince(self.lastRouteChange) > 1.5 { self.soundOn() }
             }
         }
     }
 
+    func audioRouteChanged() { lastRouteChange = Date() }
+
+    /// The page the user is looking at: the open reel, or the current tab.
+    private var visibleWeb: WKWebView? { reel != nil ? reelWebView : webViews[selectedTab] }
+
     private func soundOn() {
-        let js = "window.__calmSoundOn && window.__calmSoundOn()"
-        if reel != nil, let web = reelWebView { web.evaluateJavaScript(js); return }
-        webViews[selectedTab]?.evaluateJavaScript(js)
+        soundIsOn = true
+        applySound()
+    }
+
+    /// Pages forget it when they reload; called again when one is ready or shown.
+    func applySound() {
+        guard soundIsOn else { return }
+        visibleWeb?.evaluateJavaScript("window.__calmSoundOn && window.__calmSoundOn()")
     }
 
     /// Leaving the app: next time videos start muted again.
     func soundOff() {
+        soundIsOn = false
         let js = "window.__calmSoundOff && window.__calmSoundOff()"
         webViews.values.forEach { $0.evaluateJavaScript(js) }
         reelWebView?.evaluateJavaScript(js)
     }
+
+    /// Muted again on the page: stop unmuting the next videos.
+    func userMuted() { soundIsOn = false }
+
+    /// Pauses a page the user can no longer see, remembering what was on.
+    private func pause(_ web: WKWebView) {
+        web.evaluateJavaScript("window.__calmMarkPlaying && window.__calmMarkPlaying()")
+        web.pauseAllMediaPlayback()
+    }
+
+    /// Remembers what plays right now, to go on with it later.
+    func markPlaying() {
+        visibleWeb?.evaluateJavaScript("window.__calmMarkPlaying && window.__calmMarkPlaying()")
+    }
+
+    func pauseEverything() {
+        webViews.values.forEach(pause)
+        if let reelWebView { pause(reelWebView) }
+    }
+
+    func pauseTabs() { webViews.values.forEach(pause) }
+
     @ObservationIgnored private var pendingURL: [AppTab: URL] = [:]
     @ObservationIgnored private var toastTask: Task<Void, Never>?
 
@@ -295,7 +438,7 @@ final class BrowserModel {
     }
 
     func select(_ tab: AppTab) {
-        if tab == selectedTab {
+        if tab == selectedTab, detour == nil || tab != .search {
             returnToTop(of: tab)
         } else {
             loadedTabs.insert(tab)
@@ -305,12 +448,68 @@ final class BrowserModel {
 
     /// Re-tapping the active tab: scroll up, or go back to the tab's first page.
     private func returnToTop(of tab: AppTab) {
+        detour = nil
         guard let web = webViews[tab] else { return }
-        if web.url?.path == rootURL(for: tab).path || web.backForwardList.backList.isEmpty {
+        let root = rootURL(for: tab)
+        if isAtRoot(tab) {
             web.evaluateJavaScript("window.scrollTo({top: 0, behavior: 'smooth'})")
-        } else if let first = web.backForwardList.backList.first {
-            web.go(to: first)
+        } else if let item = web.backForwardList.backList.last(where: { Self.samePath($0.url, root) }) {
+            web.go(to: item)
+        } else {
+            web.load(URLRequest(url: root))
         }
+    }
+
+    /// A profile or post opened from a chat or from comments. It loads in the
+    /// Search tab's page, so the chat or feed behind keeps its exact place;
+    /// the tab bar still shows the tab you came from, and back returns there.
+    struct Detour: Equatable {
+        let url: URL
+        let origin: AppTab
+        /// What the borrowed tab showed before (nil = it had no page yet).
+        let previous: URL?
+    }
+
+    private(set) var detour: Detour? { didSet { if detour == nil { detourLoading = false } } }
+    var detourLoading = false
+    /// While swiping back from a detour, the tab it came from shows underneath.
+    var peeking = false
+    var peelOffset: CGFloat = 0
+
+    /// Back by swipe: `tabChanged` puts the borrowed tab back as it was.
+    func leaveDetour() {
+        guard let origin = detour?.origin else { return }
+        selectedTab = origin
+    }
+
+    /// The tab the bar highlights.
+    var shownTab: AppTab { detour?.origin ?? selectedTab }
+
+    func openDetour(_ url: URL) {
+        let origin = shownTab
+        guard selectedTab != .search else { return open(url, in: .search) }
+        detourLoading = true
+        let previous = webViews[.search]?.url
+        open(url, in: .search)
+        detour = Detour(url: url, origin: origin, previous: previous)
+        // The borrowed page still shows Search until the new one is there.
+        detourLoading = true
+        let mine = detour
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            if self?.detour == mine { self?.detourLoading = false }
+        }
+    }
+
+    /// True when going from `old` to `new` leaves the detour the way it came.
+    func endsDetour(in tab: AppTab?, from old: URL?, to new: URL) -> Bool {
+        guard let detour, tab == .search, Self.samePath(old, detour.url) else { return false }
+        return Self.samePath(new, detour.previous) || NavigationGuard.pathComponents(new).isEmpty
+    }
+
+    func returnFromDetour() {
+        guard let origin = detour?.origin else { return }
+        detour = nil
+        selectedTab = origin
     }
 
     /// Opens a URL in another tab (e.g. a chat link tapped on the home feed).
@@ -326,14 +525,37 @@ final class BrowserModel {
         selectedTab = tab
     }
 
+    /// Your picture in the tab bar: shows at a glance which account is on.
+    private(set) var avatar: UIImage?
+
+    private func avatarFile(_ account: String) -> URL { Self.caches.appendingPathComponent("avatar-\(account).img") }
+
+    func learnAvatar(_ url: URL) {
+        guard url.scheme == "https", NavigationGuard.isInAppHost(url.host) else { return }
+        let account = currentAccountID
+        Task { @MainActor in
+            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data) else { return }
+            try? data.write(to: avatarFile(account), options: [.atomic, .completeFileProtection])
+            if account == currentAccountID { avatar = image }
+        }
+    }
+
     func learnUsername(_ name: String) {
+        // Logged in again (same or new account): tabs still on the login page move on.
+        for (tab, web) in webViews where (web.url?.path ?? "").hasPrefix("/accounts/login") {
+            web.load(URLRequest(url: rootURL(for: tab)))
+        }
         guard name != username, let i = accounts.firstIndex(where: { $0.id == currentAccountID }) else { return }
         let justLoggedIn = accounts[i].username == nil
         accounts[i].username = name
+        // Logged in to an account that is already in the list: keep one entry.
+        for old in accounts where old.username == name && old.id != currentAccountID { CookieVault.delete(old.id) }
+        accounts.removeAll { $0.username == name && $0.id != currentAccountID }
+        cleanSnapshots()
         saveAccounts()
         // Just logged in: the other tabs are still on the login page.
         if justLoggedIn {
-            for (tab, web) in webViews where tab != selectedTab || (web.url?.path ?? "").hasPrefix("/accounts") {
+            for (tab, web) in webViews where tab != selectedTab || tab == .profile || (web.url?.path ?? "").hasPrefix("/accounts") {
                 web.load(URLRequest(url: rootURL(for: tab)))
             }
             return
@@ -350,11 +572,17 @@ final class BrowserModel {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
         try? session.setActive(true)
-        webViews[selectedTab]?.setAllMediaPlaybackSuspended(false)
-        webViews[selectedTab]?.evaluateJavaScript("window.__calmResumeMedia && window.__calmResumeMedia()")
+        // The volume may have changed while we were away: not a button press here.
+        lastVolume = session.outputVolume
+        lastRouteChange = Date()
+        resumeVisible()
     }
 
-    /// Only the visible tab may play sound; ask the new tab whether it shows a viewer.
+    /// What was playing on the visible page before it was hidden goes on.
+    func resumeVisible() {
+        visibleWeb?.evaluateJavaScript("window.__calmResumeMedia && window.__calmResumeMedia()")
+    }
+
     /// Dark viewer (stories, a reel in a chat): black around it and light
     /// status bar text, while the pages themselves keep their own appearance.
     func setImmersive(_ on: Bool) {
@@ -369,24 +597,31 @@ final class BrowserModel {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 guard let self, !self.immersive else { return }
                 self.webViews.values.forEach { $0.overrideUserInterfaceStyle = .unspecified }
+                // The system may have switched light/dark behind the black viewer.
+                self.applyAppearance()
             }
         }
     }
 
-    private func tabChanged() {
-        saveSnapshots()
-        setImmersive(false)
-        showsTabBar = true
-        for (tab, web) in webViews {
-            if tab == selectedTab {
-                web.setAllMediaPlaybackSuspended(false)
-                web.evaluateJavaScript("window.__calmReportChrome && window.__calmReportChrome(true)")
-            } else {
-                // A plain pause: Instagram's player notices it and stays usable.
-                // (Suspending media left its player stuck: black video, silent voice messages.)
-                web.pauseAllMediaPlayback()
+    private func tabChanged(from old: AppTab) {
+        if let left = detour {
+            // The borrowed Search tab goes back to what it showed.
+            detour = nil
+            if let web = webViews[.search], Self.samePath(web.url, left.url) {
+                if web.canGoBack { web.goBack() } else { web.load(URLRequest(url: rootURL(for: .search))) }
             }
         }
+        saveSnapshot(of: old)
+        setImmersive(false)
+        dimmed = false
+        showsTabBar = true
+        // Only the visible tab may play. A plain pause: Instagram's player notices
+        // it and stays usable (suspending media left it stuck: black video, silent
+        // voice messages).
+        for (tab, web) in webViews where tab != selectedTab { pause(web) }
+        webViews[selectedTab]?.evaluateJavaScript("window.__calmReportChrome && window.__calmReportChrome(true)")
+        resumeVisible()
+        applySound()
     }
 
     func showToast(_ text: String) {
@@ -402,6 +637,25 @@ final class BrowserModel {
     func openReel(id: String) {
         guard reel == nil else { return }
         reel = ReelItem(id: id)
+    }
+
+    func openComments(id: String) {
+        guard comments == nil, reel == nil, !id.isEmpty,
+              id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return }
+        commentsReady = false
+        comments = CommentsItem(id: id)
+    }
+
+    /// Something else was tapped in the comments: it opens in the tab behind.
+    func leaveComments(to url: URL) {
+        comments = nil
+        let current = webViews[selectedTab]?.url
+        switch NavigationGuard.decide(url, from: current) {
+        case .allow: openDetour(url)
+        case .openIsolatedReel, .redirect, .leaveSheet: showToast(NavigationGuard.reelsOff)
+        case .block(let reason): showToast(reason)
+        case .openExternally(let out): UIApplication.shared.open(out)
+        }
     }
 }
 
@@ -469,39 +723,49 @@ enum CookieVault {
         return d.hasSuffix("instagram.com") || d.hasSuffix("facebook.com")
     }
 
+    /// Saves the current login. False if the Keychain refused: then nothing may be deleted.
     @MainActor
-    static func swap(saveAs from: String, restore to: String) async {
-        let store = WKWebsiteDataStore.default().httpCookieStore
-        let current = await store.allCookies().filter(isLogin)
-        save(current, for: from)
-        for c in current { await store.deleteCookie(c) }
-        for c in load(to) { await store.setCookie(c) }
+    static func store(as id: String) async -> Bool {
+        save(await WKWebsiteDataStore.default().httpCookieStore.allCookies().filter(isLogin), for: id)
     }
 
-    private static func save(_ cookies: [HTTPCookie], for id: String) {
+    /// Replaces the current login with a saved one (or none, for a new account).
+    @MainActor
+    static func restore(_ id: String) async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        for c in await store.allCookies().filter(isLogin) { await store.deleteCookie(c) }
+        for c in load(id) { await store.setCookie(c) }
+    }
+
+    static func save(_ cookies: [HTTPCookie], for id: String) -> Bool {
         let props = cookies.compactMap { c -> [String: Any]? in
-            guard var p = c.properties else { return nil }
+            guard let p = c.properties else { return nil }
             // Dates and URLs as plain values for the plist.
-            for (k, v) in p {
-                if let d = v as? Date { p[k] = d.timeIntervalSince1970 } else if let u = v as? URL { p[k] = u.absoluteString }
-            }
             var out: [String: Any] = [:]
-            for (k, v) in p { out[k.rawValue] = v }
+            for (k, v) in p {
+                if let d = v as? Date { out[k.rawValue] = d.timeIntervalSince1970 }
+                else if let u = v as? URL { out[k.rawValue] = u.absoluteString }
+                else { out[k.rawValue] = v }
+            }
             return out
         }
-        guard let data = try? PropertyListSerialization.data(fromPropertyList: props, format: .binary, options: 0) else { return }
-        delete(id)
-        let item: [String: Any] = [
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: props, format: .binary, options: 0) else { return false }
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: id,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            kSecValueData as String: data,
         ]
-        SecItemAdd(item as CFDictionary, nil)
+        // Update in place: the old copy is never gone before the new one is there.
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecSuccess { return true }
+        guard status == errSecItemNotFound else { return false }
+        var item = query
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        item[kSecValueData as String] = data
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    private static func load(_ id: String) -> [HTTPCookie] {
+    static func load(_ id: String) -> [HTTPCookie] {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

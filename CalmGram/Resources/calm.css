@@ -15,23 +15,29 @@ a[href$="/clips/"] {
   display: none !important;
 }
 
+/* Hidden only on a tab's first page: React reuses the same header elsewhere,
+   where the back arrow is needed. */
+html.calm-root .calm-root-only {
+  display: none !important;
+}
+
 /* Inside the feed, Instagram's virtual list measures every item, so hidden
    posts keep their size: the content goes invisible and a label shows. */
 .calm-masked,
 html.calm-feed main article:has(a[href*="/reel/"]),
-html.calm-feed main article:has(a[href*="/reels/"]) {
+html.calm-feed main article:has(a[href*="/reels/"]:not([href*="/reels/audio/"])) {
   position: relative !important;
   max-height: 44px !important;
   overflow: hidden !important;
 }
 .calm-masked > *,
 html.calm-feed main article:has(a[href*="/reel/"]) > *,
-html.calm-feed main article:has(a[href*="/reels/"]) > * {
+html.calm-feed main article:has(a[href*="/reels/"]:not([href*="/reels/audio/"])) > * {
   visibility: hidden !important;
 }
 .calm-masked::after,
 html.calm-feed main article:has(a[href*="/reel/"])::after,
-html.calm-feed main article:has(a[href*="/reels/"])::after {
+html.calm-feed main article:has(a[href*="/reels/"]:not([href*="/reels/audio/"]))::after {
   content: attr(data-calm-label);
   position: absolute;
   inset: 0;
@@ -43,8 +49,16 @@ html.calm-feed main article:has(a[href*="/reels/"])::after {
   pointer-events: none;
 }
 html.calm-feed main article:has(a[href*="/reel/"]):not([data-calm-label])::after,
-html.calm-feed main article:has(a[href*="/reels/"]):not([data-calm-label])::after {
+html.calm-feed main article:has(a[href*="/reels/"]:not([href*="/reels/audio/"])):not([data-calm-label])::after {
   content: "Reel skrytý 🙂";
+}
+
+/* Several hidden posts in a row: one label is enough */
+.calm-masked + .calm-masked {
+  max-height: 1px !important;
+}
+.calm-masked + .calm-masked::after {
+  content: none !important;
 }
 
 /* Room for the app's floating tab bar at the end of every page. Always on
@@ -77,8 +91,9 @@ html.calm-ended body {
   color: rgb(var(--ig-primary-text, 0, 0, 0));
   border: 1px solid rgba(128, 128, 128, 0.35);
 }
-@media (prefers-color-scheme: dark) {
-  .calm-end { background: #000; color: #fff; }
+html.__fb-dark-mode .calm-end {
+  background: rgb(var(--ig-primary-background, 12, 16, 20));
+  color: rgb(var(--ig-primary-text, 245, 245, 245));
 }
 .calm-end .calm-end-emoji { font-size: 40px; line-height: 1.2; }
 .calm-end .calm-end-title { font-weight: 600; font-size: 17px; margin-top: 8px; }
@@ -125,6 +140,258 @@ html.calm-reel [role="navigation"] {
   animation: calm-shimmer 1.1s ease-in-out infinite;
 }
 @keyframes calm-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+
+/* Comments sheet: only the list and the field, laid out like in the app */
+html.calm-comments { font-size: 16px; }
+html.calm-comments.__fb-dark-mode,
+html.calm-comments.__fb-dark-mode * {
+  --ig-primary-background: 23, 25, 29 !important;
+}
+html.calm-comments body,
+html.calm-comments main,
+html.calm-comments form { background-color: transparent !important; padding-bottom: 0 !important; }
+html.calm-comments nav,
+html.calm-comments div:has(a[href^="/direct/inbox"]):not(:has(main)) { display: none !important; }
+html.calm-comments main > .calm-c-fill {
+  position: fixed !important; inset: 0 !important; z-index: 2;
+  height: auto !important; max-height: none !important; margin: 0 !important; padding: 0 !important;
+  background: rgb(var(--ig-primary-background, 255, 255, 255));
+}
+.calm-c-fill .calm-c-fill { height: 100% !important; max-height: none !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }
+.calm-c-fill:has(> .calm-c-list) { display: flex !important; flex-direction: column !important; }
+.calm-c-list {
+  flex: 1 1 0 !important; min-height: 0 !important; height: auto !important; max-height: none !important;
+  overflow-x: hidden !important; padding: 0 0 60px 5px !important; box-sizing: border-box !important;
+  overscroll-behavior-y: contain;
+}
+.calm-c-composer { flex: none !important; border: 0 !important; margin: 0 !important; padding: 0 6px 2px !important; box-sizing: border-box !important; width: 100% !important; }
+.calm-c-composer * { border-top-color: transparent !important; }
+.calm-c-composer section { margin: 0 !important; }
+.calm-c-composer form {
+  border: 1px solid rgba(128, 135, 145, 0.32) !important; border-radius: 22px !important;
+  min-height: 42px !important; align-items: center !important; padding: 0 6px !important; margin-left: 8px !important;
+}
+.calm-c-composer textarea { font-size: 16px !important; line-height: 20px !important; }
+.calm-c-row { align-items: flex-start !important; padding: 10px 0 6px !important; }
+.calm-c-name, .calm-c-name * { font-size: 13px !important; line-height: 17px !important; font-weight: 600 !important; }
+.calm-c-time::after { content: "\2002" attr(data-calm-time); font-size: 13px; color: rgb(var(--ig-secondary-text, 115, 115, 115)); }
+html.calm-comments .calm-c-row .calm-c-text.calm-c-text { display: block !important; }
+.calm-c-text { font-size: 15px !important; line-height: 20px !important; margin-top: 1px !important; }
+.calm-c-text * { font-size: inherit !important; line-height: inherit !important; }
+.calm-c-foot { margin-top: 5px !important; }
+.calm-c-foot > * { margin-left: 0 !important; margin-right: 14px !important; }
+.calm-c-heart { display: flex !important; flex-direction: column !important; align-items: center !important; justify-content: flex-start !important; padding-top: 12px !important; }
+.calm-c-heart > * { margin: 0 !important; }
+.calm-c-heart svg { width: 18px !important; height: 18px !important; }
+.calm-c-heart::after { content: attr(data-calm-likes); font: 400 12px/16px -apple-system, system-ui, sans-serif; margin-top: 3px; color: rgb(var(--ig-secondary-text, 115, 115, 115)); }
+.calm-c-emojis {
+  position: fixed; left: 0; right: 0; z-index: 3; height: 50px; padding: 0 10px;
+  display: flex; align-items: center; justify-content: space-between;
+  background: rgb(var(--ig-primary-background, 255, 255, 255));
+  border-top: 1px solid rgba(128, 135, 145, 0.16);
+}
+.calm-c-emojis button { all: unset; font-size: 25px; line-height: 44px; width: 44px; text-align: center; cursor: pointer; }
+.calm-c-emojis button:active { transform: scale(1.25); }
+
+/* Sharing: a sheet over the dimmed page instead of a full-screen page */
+[data-calm-share] {
+  top: 30vh !important; bottom: 0 !important; height: auto !important; max-height: none !important; min-height: 0 !important;
+  border-radius: 26px 26px 0 0 !important; overflow: hidden !important;
+  box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.6) !important;
+}
+@keyframes calm-sheet-up { from { transform: translateY(100%); } to { transform: none; } }
+html.__fb-dark-mode [data-calm-share] { background-color: rgb(23, 25, 29) !important; }
+[data-calm-share].calm-closing { box-shadow: 0 0 0 200vmax transparent !important; transition: transform 0.22s ease-in, box-shadow 0.22s !important; }
+html.calm-ghosting [role="dialog"] { opacity: 0 !important; }
+[data-calm-clear] { background-color: transparent !important; }
+[role="dialog"]:has([data-calm-share]) { background: transparent !important; box-shadow: none !important; }
+.calm-ghost { position: fixed; inset: 0; z-index: 2147483000; background: rgba(0, 0, 0, 0.6); animation: calm-dim 0.25s ease-out; }
+@keyframes calm-dim { from { background: transparent; } }
+.calm-ghost > div {
+  position: absolute; left: 0; right: 0; top: 30vh; bottom: 0; padding: 26px 16px 0; box-sizing: border-box; overflow: hidden;
+  display: grid; grid-template-columns: repeat(3, 1fr); justify-items: center; align-content: start; padding: 26px 32px 0; row-gap: 62px;
+  border-radius: 26px 26px 0 0; background: rgb(255, 255, 255); animation: calm-sheet-up 0.34s cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+html.__fb-dark-mode .calm-ghost > div { background: rgb(23, 25, 29); }
+.calm-ghost > div::before {
+  content: ""; position: absolute; top: 9px; left: 50%; width: 38px; height: 4px; margin-left: -19px;
+  border-radius: 2px; background: rgba(140, 145, 155, 0.7);
+}
+.calm-ghost i { position: relative; width: 74px; height: 74px; border-radius: 50%; background: rgba(128, 135, 145, 0.16); }
+.calm-ghost i::after { content: ""; position: absolute; left: 8px; top: 86px; width: 58px; height: 10px; border-radius: 5px; background: inherit; }
+.calm-ghost i:first-child { grid-column: 1 / -1; width: calc(100% + 32px); height: 42px; margin-bottom: -38px; border-radius: 21px; }
+.calm-ghost i:first-child::after { content: none; }
+/* Its title row becomes the little handle you drag */
+[data-calm-share] > div:first-child:has(h2) { height: 18px !important; min-height: 0 !important; position: relative !important; }
+[data-calm-share] > div:first-child:has(h2) > * { opacity: 0 !important; pointer-events: none !important; }
+[data-calm-share] > div:first-child:has(h2)::before {
+  content: ""; position: absolute; top: 9px; left: 50%; width: 38px; height: 4px; margin-left: -19px;
+  border-radius: 2px; background: rgba(140, 145, 155, 0.7);
+}
+[data-calm-share] > div:nth-child(2) { flex: 1 1 0 !important; min-height: 0 !important; height: auto !important; max-height: none !important; }
+[data-calm-share] label { border-radius: 21px !important; min-height: 42px !important; }
+[data-calm-share] label input { border-radius: 21px !important; background: transparent !important; font-size: 16px !important; }
+
+/* Chat like in the app: round quiet bubbles */
+html.calm-thread [data-calm-b] { border-radius: 20px !important; }
+html.calm-thread [data-calm-b]:has(> span) { padding-top: 10px !important; padding-bottom: 10px !important; }
+html.calm-thread [data-calm-b] > span, html.calm-thread [data-calm-b] > span * { font-size: 16px !important; line-height: 20px !important; }
+/* Photos: a touch smaller, rounder, with a hairline */
+html.calm-thread [data-calm-side] { opacity: 0 !important; pointer-events: none !important; width: 40px !important; min-width: 0 !important; max-width: 40px !important; overflow: hidden !important; }
+html.calm-thread [role="article"] [style*="--x-maxWidth"]:not([data-calm-b] *) { max-width: 200px !important; }
+html.calm-thread [role="article"] [role="button"]:has(> div img):has([style*="--x-maxWidth"]) { border-radius: 20px !important; }
+html.calm-thread [role="article"] div:has(> div > video) { border-radius: 20px !important; }
+/* The transcript link stays, quietly */
+[data-calm-v] [role="button"]:not([aria-label]) { opacity: 0.55; }
+/* Voice messages: a plain triangle, the wave, the time; no white circles */
+[data-calm-v] [role="button"][aria-label] { background: transparent !important; border-radius: 0 !important; position: relative !important; }
+[data-calm-v] [role="button"][aria-label] > * { opacity: 0 !important; }
+[data-calm-v] [role="button"][aria-label]::before {
+  content: ""; position: absolute; inset: 1px; background: currentColor; color: rgb(65, 145, 240);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 5.2v13.6c0 1.900 2 3 3.600 2.100l12-6.800c1.700-.9 1.700-3.300 0-4.200l-12-6.800C6 2.200 4 3.300 4 5.200z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+[data-calm-v][data-calm-playing] [role="button"][aria-label]::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='4' y='3' width='6' height='18' rx='2'/%3E%3Crect x='14' y='3' width='6' height='18' rx='2'/%3E%3C/svg%3E");
+}
+[data-calm-v][data-calm-b="out"] [role="button"][aria-label]::before { color: #fff !important; }
+[data-calm-voice] { background: transparent !important; font-size: 14px !important; }
+[data-calm-b="out"] [data-calm-voice], [data-calm-b="out"] [data-calm-voice] * { color: #fff !important; }
+[data-calm-b="in"] [data-calm-voice], [data-calm-b="in"] [data-calm-voice] * { color: rgb(var(--ig-primary-text, 0, 0, 0)) !important; }
+
+/* Forwarding a message: the same sheet, with the search as a pill */
+:is([aria-label="Forward"], [aria-label="Přeposlat"]) [data-calm-share] > div:first-child { border: 0 !important; }
+:is([aria-label="Forward"], [aria-label="Přeposlat"]) [data-calm-share] > div:nth-child(2) > div:first-child {
+  flex: none !important; align-items: center !important; margin: 4px 16px 10px !important; padding: 0 14px !important; width: auto !important;
+  border-radius: 21px !important; background: rgba(128, 135, 145, 0.2) !important;
+}
+:is([aria-label="Forward"], [aria-label="Přeposlat"]) [data-calm-share] > div:nth-child(2) > div:first-child > div:first-child:has(label):not(:has(input)) { display: none !important; }
+:is([aria-label="Forward"], [aria-label="Přeposlat"]) [data-calm-share] > div:nth-child(2) > div:first-child > div:last-child { flex: 1 !important; padding: 0 !important; margin: 0 !important; }
+:is([aria-label="Forward"], [aria-label="Přeposlat"]) [data-calm-share] input:not([type="checkbox"]) { background: transparent !important; font-size: 16px !important; }
+:is([aria-label="Forward"], [aria-label="Přeposlat"]) [data-calm-share] hr { display: none !important; }
+[data-calm-label] { font-size: 0 !important; }
+[data-calm-label] > * { display: none !important; }
+[data-calm-label]::after { content: attr(data-calm-label); font-size: 15px; font-weight: 600; color: #fff; }
+
+/* Hold a message: the page blurs, the message stays sharp between the
+   reactions and what you can do with it */
+.calm-menu {
+  position: fixed; inset: 0; z-index: 2147483000; touch-action: none;
+  color: #000;
+}
+.calm-menu::before {
+  content: ""; position: absolute; inset: 0; animation: calm-fade 0.18s ease-out;
+  -webkit-backdrop-filter: blur(24px) saturate(1.2); backdrop-filter: blur(24px) saturate(1.2);
+  background: rgba(245, 246, 248, 0.6);
+  -webkit-mask-image: linear-gradient(transparent, #000 8px); mask-image: linear-gradient(transparent, #000 8px); /* no edge under the status bar */
+}
+html.__fb-dark-mode .calm-menu { color: #f5f5f5; }
+html.__fb-dark-mode .calm-menu::before { background: rgba(22, 25, 28, 0.62); }
+@keyframes calm-fade { from { opacity: 0; } }
+.calm-menu.calm-out { pointer-events: none; }
+.calm-menu::before, .calm-menu > * { transition: opacity 0.18s ease-in; }
+.calm-menu.calm-out::before, .calm-menu.calm-out > * { opacity: 0; }
+.calm-menu > .calm-menu-msg { position: absolute; transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.1), opacity 0.18s ease-in; pointer-events: auto; }
+.calm-menu-msg * { pointer-events: none !important; }
+.calm-menu-pill, .calm-menu-list { position: absolute; }
+.calm-theirs > .calm-menu-pill, .calm-theirs > .calm-menu-list { left: 10px; transform-origin: 0 50%; }
+.calm-mine > .calm-menu-pill, .calm-mine > .calm-menu-list { right: 10px; transform-origin: 100% 50%; }
+.calm-menu button { all: unset; box-sizing: border-box; cursor: pointer; -webkit-user-select: none; }
+.calm-menu-pill {
+  display: flex; align-items: center; height: 54px; padding: 0 8px; border-radius: 27px;
+  background: rgba(255, 255, 255, 0.95); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16);
+  animation: calm-pop 0.3s cubic-bezier(0.2, 0.9, 0.3, 1.25);
+}
+html.__fb-dark-mode .calm-menu-pill { background: rgba(23, 25, 29, 0.96); }
+@keyframes calm-pop { from { opacity: 0; transform: scale(0.6); } }
+.calm-menu-pill button { width: 46px; height: 50px; text-align: center; font-size: 30px; line-height: 50px; animation: calm-pop 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.5) backwards; }
+.calm-menu-pill button:nth-child(2) { animation-delay: 0.03s; } .calm-menu-pill button:nth-child(3) { animation-delay: 0.06s; }
+.calm-menu-pill button:nth-child(4) { animation-delay: 0.09s; } .calm-menu-pill button:nth-child(5) { animation-delay: 0.12s; }
+.calm-menu-pill button:nth-child(6) { animation-delay: 0.15s; } .calm-menu-pill button:nth-child(7) { animation-delay: 0.18s; }
+.calm-menu-pill button:active { transform: scale(1.3); transition: transform 0.12s; }
+.calm-menu-pill .calm-plus { font-size: 32px; font-weight: 200; opacity: 0.7; }
+.calm-menu-list {
+  min-width: 206px; padding: 8px 0; border-radius: 18px; overflow: hidden;
+  background: rgba(255, 255, 255, 0.72); border: 0.5px solid rgba(128, 135, 145, 0.35);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.18); animation: calm-pop 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.05);
+}
+.calm-theirs > .calm-menu-list { transform-origin: 0 0; } .calm-mine > .calm-menu-list { transform-origin: 100% 0; }
+html.__fb-dark-mode .calm-menu-list { background: rgba(62, 66, 70, 0.55); }
+.calm-menu-list button { display: flex; align-items: center; width: 100%; height: 46px; padding: 0 20px; font: 400 16px -apple-system, system-ui, sans-serif; }
+.calm-menu-list button:active { background: rgba(128, 135, 145, 0.22); }
+.calm-menu-list i { display: flex; width: 22px; height: 22px; margin-right: 14px; }
+.calm-menu-list i svg { width: 22px !important; height: 22px !important; color: inherit !important; }
+.calm-menu-list i svg:not(:has([fill="none"])) { fill: currentColor !important; }
+.calm-menu-list .calm-red { color: rgb(237, 73, 105); }
+/* Instagram's own popovers while we press its buttons */
+html.calm-busy [role="dialog"], html.calm-busy [role="menu"] { opacity: 0 !important; }
+
+/* Instagram's mouse buttons beside messages: ours to press, never to be seen.
+   While they could appear, iOS spent the first tap on "hovering". */
+html.calm-thread [role="article"] ~ * [role="group"], html.calm-thread [role="article"] ~ * [role="group"] *,
+html.calm-thread :has(+ [role="article"]) [role="group"], html.calm-thread :has(+ [role="article"]) [role="group"] * { visibility: hidden !important; pointer-events: none !important; }
+.calm-menu-list.calm-wait { opacity: 0 !important; pointer-events: none !important; animation: none; }
+
+/* Pull a message sideways to reply */
+html.calm-thread [role="article"] { touch-action: pan-y; }
+.calm-reply-icon {
+  position: fixed; z-index: 5; width: 30px; height: 30px; border-radius: 50%; opacity: 0; pointer-events: none;
+  display: flex; align-items: center; justify-content: center; background: rgba(128, 135, 145, 0.22); color: rgb(var(--ig-primary-text, 0, 0, 0));
+}
+.calm-reply-icon svg { width: 17px; height: 17px; }
+
+/* Stickers and GIFs as a sheet */
+.calm-stk-ghost {
+  position: fixed; left: 0; right: 0; bottom: 0; height: 453px; z-index: 2147482000; pointer-events: none;
+  border-radius: 24px 24px 0 0; background: #fff; box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.14); animation: calm-sheet-up 0.3s cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+.calm-stk-ghost::after {
+  content: ""; position: absolute; left: 50%; top: 45%; width: 22px; height: 22px; margin: -11px; border-radius: 50%;
+  border: 2px solid rgba(128, 135, 145, 0.3); border-top-color: rgb(128, 135, 145); animation: calm-spin 0.8s linear infinite;
+}
+@keyframes calm-spin { to { transform: rotate(360deg); } }
+html:not(.__fb-dark-mode) .calm-theirs .calm-menu-msg [data-calm-b]:has(> span) { background: #fff !important; }
+html.__fb-dark-mode .calm-stk-ghost { background: rgb(23, 25, 29); }
+html.calm-stk-wait [role="dialog"] { opacity: 0 !important; }
+html.calm-stk-wait [data-calm-stickers] { animation: none !important; }
+html.calm-stk-wait [data-calm-stk] { opacity: 1 !important; }
+[data-calm-stickers] { left: 0 !important; right: 0 !important; top: auto !important; bottom: -22px !important; width: 100% !important; transform: none !important; animation: calm-sheet-up 0.3s cubic-bezier(0.2, 0.85, 0.25, 1); }
+[data-calm-stickers] > *, [data-calm-stk], [data-calm-stk] > *, [data-calm-stk] > * > * { width: 100% !important; max-width: none !important; }
+[data-calm-stk] > * > * { border-radius: 24px 24px 0 0 !important; padding-bottom: 28px !important; box-sizing: border-box !important; }
+[data-calm-stickers] { padding: 0 !important; }
+[data-calm-stickers] > *, [data-calm-stickers] > * > * { margin: 0 !important; padding: 0 !important; }
+[data-calm-stk] [style*="--x-width: 340px"], [data-calm-stk] [style*="--x-width: 340px"] > * { width: 100% !important; max-width: none !important; }
+[data-calm-stk] > * > :not(:first-child) { display: none !important; } /* the bubble's little tail */
+html.__fb-dark-mode [data-calm-stk] > * > * { background-color: rgb(23, 25, 29) !important; }
+
+/* The bare web header stays unseen until it is arranged (or 1.5 s at most) */
+html.calm-profile main header:not([data-calm-ready]) { opacity: 0; animation: calm-late 0.15s 1.5s forwards; }
+html.calm-profile main header[data-calm-ready] { animation: calm-fade 0.15s ease-out; }
+@keyframes calm-late { to { opacity: 1; } }
+.calm-c-note { display: block !important; padding-right: 26px !important; }
+
+/* Top of a profile, like in the app */
+html.calm-profile nav header h1 span { font-size: 22px !important; }
+html.calm-profile main header h2[data-calm-name] > * { display: none !important; }
+html.calm-profile main header h2[data-calm-name]::after { content: attr(data-calm-name) !important; display: block !important; height: auto !important; margin: 0 !important; visibility: visible !important; font-size: 15px; line-height: 20px; font-weight: 600; white-space: nowrap; }
+html.calm-profile main header h2[data-calm-name]::before { content: none !important; }
+html.calm-profile [data-calm-counts] { display: grid !important; gap: 0 !important; grid-template-columns: 96px 86px auto !important; width: 100% !important; justify-content: start !important; margin: 0 !important; }
+html.calm-profile [data-calm-counts] > * { margin: 0 !important; padding: 0 !important; min-width: 0 !important; width: auto !important; }
+html.calm-profile .calm-count { align-items: flex-start !important; font-size: 14.5px !important; line-height: 19px !important; }
+html.calm-profile .calm-count > span, html.calm-profile .calm-count > span * { font-size: 17px !important; line-height: 21px !important; }
+html.calm-profile main header > div:first-child > section:first-child { margin-left: 11px !important; margin-right: 17px !important; }
+html.calm-profile main header section:first-child:not(:has(canvas)) [style*="width: 77px"] { width: 86px !important; height: 86px !important; }
+html.calm-profile main header section:first-child:not(:has(canvas)) [style*="width: 77px"] > div,
+html.calm-profile main header section:first-child:not(:has(canvas)) [style*="width: 77px"] button { width: 100% !important; height: 100% !important; }
+html.calm-profile main header section span[dir="auto"]:not(.calm-count):not([role="button"] *) { font-size: 15px; line-height: 19px; }
+html.calm-profile main header a:has(svg[aria-label="Threads"]) {
+  display: inline-flex !important; align-items: center !important; padding: 5px 11px !important; margin-top: 4px;
+  border: 1px solid rgba(128, 135, 145, 0.3); border-radius: 14px;
+}
+html.calm-profile main header section a[role="link"][class]:not(:has(img)) { border-radius: 10px; }
+html.calm-profile main hr { display: none !important; }
+
+/* A sliding profile grid must not make the page wider */
+html { overflow-x: clip; }
 
 /* Feels like an app, not a web page: long-press doesn't select the page's
    text. Typing fields still select, copy and paste as usual. */

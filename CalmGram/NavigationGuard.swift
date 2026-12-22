@@ -5,6 +5,8 @@ import Foundation
 enum NavContext: Equatable {
     case main
     case isolatedReel(id: String)
+    /// The comments sheet of one post.
+    case comments(id: String)
 }
 
 enum NavDecision: Equatable {
@@ -13,6 +15,8 @@ enum NavDecision: Equatable {
     case redirect(URL)
     case openIsolatedReel(id: String)
     case openExternally(URL)
+    /// A profile or post tapped in the comments: close the sheet, open it in the tab.
+    case leaveSheet(URL)
 }
 
 /// The URL rules that remove Reels, Explore and endless browsing.
@@ -37,7 +41,7 @@ enum NavigationGuard {
         "press", "developer", "directory", "create", "your_activity", "lite",
         "locations", "topics", "nametag", "qr", "threads", "ar", "auth_platform",
         "account_verification", "archive", "bloks", "data", "download", "i",
-        "invites", "m", "meta-verified", "signup", "terms", "logout", "saved",
+        "invites", "m", "meta-verified", "signup", "terms", "logout", "saved", "popular", "share",
     ]
 
     /// Profile sub-pages that stay available.
@@ -45,7 +49,10 @@ enum NavigationGuard {
 
     static func pathComponents(_ url: URL?) -> [String] {
         guard let url else { return [] }
-        return url.path.split(separator: "/").map(String.init)
+        var c = url.path.split(separator: "/").map(String.init)
+        // "/Reels/" is the same page as "/reels/" (reel ids stay case-sensitive).
+        if let first = c.first?.lowercased(), reservedRoots.contains(first) { c[0] = first }
+        return c
     }
 
     static func isInstagramHost(_ host: String?) -> Bool {
@@ -78,6 +85,16 @@ enum NavigationGuard {
         URL(string: "https://www.instagram.com/reel/\(id)/")!
     }
 
+    static func commentsURL(id: String) -> URL {
+        URL(string: "https://www.instagram.com/p/\(id)/comments/")!
+    }
+
+    /// The post id for `/p/<id>/comments/` and `/<user>/p/<id>/comments/`.
+    static func commentsID(_ c: [String]) -> String? {
+        guard let i = c.firstIndex(of: "p"), i <= 1, c.count == i + 3, c[i + 2] == "comments" else { return nil }
+        return c[i + 1]
+    }
+
     static func decide(_ url: URL, from current: URL?, context: NavContext = .main) -> NavDecision {
         let scheme = url.scheme?.lowercased() ?? ""
         switch scheme {
@@ -91,7 +108,11 @@ enum NavigationGuard {
         if host == "l.instagram.com" {
             let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first { $0.name == "u" }?.value.flatMap(URL.init(string:))
-            return .openExternally(target ?? url)
+            // Only real web pages: a crafted link must not launch other apps.
+            guard let target, ["http", "https"].contains(target.scheme?.lowercased() ?? "") else {
+                return .block(reason: "Tenhle odkaz nejde otevřít")
+            }
+            return .openExternally(target)
         }
         guard isInAppHost(host) else { return .openExternally(url) }
         guard isInstagramHost(host) else {
@@ -105,10 +126,18 @@ enum NavigationGuard {
             return reelID(c) == id ? .allow : .block(reason: isolatedOnly)
         }
 
+        if case .comments(let id) = context {
+            if let i = c.firstIndex(of: "p"), i <= 1, c.count > i + 1, c[i + 1] == id { return .allow }
+            // Instagram may ask to log in again.
+            if c.first == "accounts" || c.first == "challenge" { return .allow }
+            return .leaveSheet(url)
+        }
+
         if let id = reelID(c) {
             if reelID(pathComponents(current)) == id { return .allow }
             let from = pathComponents(current)
-            if from.first == "direct" || isProfile(from) {
+            // "/share/reel/..." links (sent in chats) redirect to the reel itself.
+            if from.first == "direct" || from.first == "share" || isProfile(from) {
                 return .openIsolatedReel(id: id)
             }
             return .block(reason: reelsOff)
@@ -117,10 +146,13 @@ enum NavigationGuard {
         if c.first == "reels" { return .block(reason: reelsOff) }
 
         if c.first == "explore" {
-            if c.count >= 2, c[1] == "search" { return .allow }
+            // "/explore/search/keyword/?q=" is a grid of strangers' posts, not accounts.
+            if c.count == 2, c[1] == "search" { return .allow }
             if c.count == 1 { return .redirect(search) }
             return .block(reason: exploreOff) // tags, locations, grids
         }
+
+        if c.first == "popular" { return .block(reason: exploreOff) }
 
         if c.count >= 2, !reservedRoots.contains(c[0].lowercased()),
            c[1] == "reels" || c[1] == "clips" {
