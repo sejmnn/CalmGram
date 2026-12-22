@@ -21,8 +21,13 @@ Your feed, stories, chats and profiles — without Reels, Explore or endless scr
 - **Dark mode:** follows the system, or long‑press the profile tab to pick Light or Dark.
 - **Quick account switching:** long‑press the profile tab to switch between saved accounts
   without logging in again (each account's login is kept in the iPhone Keychain).
+- **Volume up = sound on:** videos start muted; press the volume button and the playing
+  video unmutes (and later ones too, until you leave the app).
 - Native shell: a floating Liquid Glass tab bar (iOS 26+), four tabs that stay loaded so
   switching is instant, flash‑free swipe‑back, no web "open the app" banners.
+- App‑like details: smooth pull‑to‑refresh, swipe between profile tabs with loading
+  placeholders, the last screen shows instantly at launch, swipe down above the keyboard
+  to close it in a chat, no text selection on long‑press.
 
 ### Limits
 - View‑once photos/videos and calls are not available on the Instagram website, so not here either.
