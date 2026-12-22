@@ -233,6 +233,42 @@ final class BrowserModel {
     }
 
     @ObservationIgnored var webViews: [AppTab: WKWebView] = [:]
+    @ObservationIgnored weak var reelWebView: WKWebView?
+
+    // MARK: Volume buttons turn the sound on
+    // Videos start muted (good). Pressing volume up unmutes what's playing,
+    // like in the Instagram app: no need to find the speaker icon.
+
+    @ObservationIgnored private var volumeObservation: NSKeyValueObservation?
+    @ObservationIgnored private var lastVolume: Float = AVAudioSession.sharedInstance().outputVolume
+
+    func watchVolumeButtons() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(true)
+        lastVolume = session.outputVolume
+        volumeObservation = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+            guard let new = change.newValue else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let up = new > self.lastVolume || new >= 0.999
+                self.lastVolume = new
+                if up { self.soundOn() }
+            }
+        }
+    }
+
+    private func soundOn() {
+        let js = "window.__calmSoundOn && window.__calmSoundOn()"
+        if reel != nil, let web = reelWebView { web.evaluateJavaScript(js); return }
+        webViews[selectedTab]?.evaluateJavaScript(js)
+    }
+
+    /// Leaving the app: next time videos start muted again.
+    func soundOff() {
+        let js = "window.__calmSoundOff && window.__calmSoundOff()"
+        webViews.values.forEach { $0.evaluateJavaScript(js) }
+        reelWebView?.evaluateJavaScript(js)
+    }
     @ObservationIgnored private var pendingURL: [AppTab: URL] = [:]
     @ObservationIgnored private var toastTask: Task<Void, Never>?
 

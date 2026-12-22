@@ -180,7 +180,7 @@ struct CalmWebView: UIViewRepresentable {
 
         func attach(_ web: WKWebView) {
             webView = web
-            if let tab = mode.tab { model.webViews[tab] = web }
+            if let tab = mode.tab { model.webViews[tab] = web } else { model.reelWebView = web }
             // Instagram is a single-page app: in-app navigation uses pushState,
             // which never reaches decidePolicyFor. Watching `url` catches it.
             urlObservation = web.observe(\.url, options: [.old, .new]) { [weak self] _, change in

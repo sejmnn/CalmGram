@@ -56,13 +56,16 @@ struct ContentView: View {
         }
         // The system switched light/dark (only matters with "Podle systému").
         .onChange(of: colorScheme) { _, _ in model.applyAppearance() }
+        .onAppear { model.watchVolumeButtons() }
         // Back in the app: sound and video must work again (iOS may have
         // paused the audio session while we were away).
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active: model.resumeMedia()
             case .inactive: model.saveSnapshots()
-            case .background: model.webViews.values.forEach { $0.pauseAllMediaPlayback() }
+            case .background:
+                model.webViews.values.forEach { $0.pauseAllMediaPlayback() }
+                model.soundOff()
             default: break
             }
         }

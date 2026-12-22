@@ -640,6 +640,40 @@
     document.addEventListener('stalled', (e) => { if (e.target instanceof HTMLMediaElement) dbg('VIDEO stalled'); }, true);
   }
   document.addEventListener('play', (e) => { if (e.target instanceof HTMLMediaElement) playing.add(e.target); }, true);
+
+  // ---- Volume up = sound on ----------------------------------------------------
+  // The app calls __calmSoundOn when a volume button is pressed. Unmute what is
+  // playing on screen, and keep later videos unmuted until the app is left.
+  let soundOn = false;
+  const onScreen = (v) => {
+    const r = v.getBoundingClientRect();
+    return r.width > 40 && r.height > 40 && r.bottom > 0 && r.top < innerHeight && !v.closest('.calm-hidden, .calm-masked, .calm-after');
+  };
+  const MUTE_LABEL = /(ztlum|zvuk|audio|mute|sound)/i;
+  function unmute(v) {
+    if (!v.muted) return;
+    // Prefer Instagram's own speaker button, so its icon and state stay right.
+    let box = v.parentElement;
+    for (let i = 0; i < 6 && box && v.muted; i++, box = box.parentElement) {
+      const btn = [...box.querySelectorAll('button, [role="button"]')].find((b) => {
+        const svg = b.querySelector('svg[aria-label]');
+        return (svg && MUTE_LABEL.test(svg.getAttribute('aria-label'))) || MUTE_LABEL.test(b.getAttribute('aria-label') || '');
+      });
+      if (btn) { btn.click(); break; }
+    }
+    // Instagram may answer asynchronously; force it if it did not.
+    setTimeout(() => { if (v.muted && soundOn) { v.muted = false; v.volume = 1; } }, 150);
+  }
+  window.__calmSoundOn = () => {
+    soundOn = true;
+    for (const v of document.querySelectorAll('video')) if (!v.paused && onScreen(v)) unmute(v);
+    dbg('sound on (volume button)');
+  };
+  window.__calmSoundOff = () => { soundOn = false; };
+  document.addEventListener('play', (e) => {
+    const v = e.target;
+    if (soundOn && v instanceof HTMLVideoElement) setTimeout(() => { if (!v.paused && onScreen(v)) unmute(v); }, 200);
+  }, true);
   document.addEventListener('pause', (e) => playing.delete(e.target), true);
   // Only stops what you could hear but no longer see. Never touches:
   //  - <audio> (voice messages have no size at all),
