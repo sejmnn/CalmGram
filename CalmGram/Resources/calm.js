@@ -658,7 +658,9 @@
   function pauseOrphans() {
     for (const v of playing) {
       let gone = !v.isConnected;
-      if (!gone && v instanceof HTMLVideoElement && !v.muted) {
+      // In a chat, voice messages play through an invisible <video>: never
+      // treat it as forgotten; leaving the chat removes it anyway.
+      if (!gone && v instanceof HTMLVideoElement && !v.muted && route !== 'thread' && route !== 'direct') {
         if (v.closest('.calm-hidden, .calm-masked, .calm-after')) gone = true;
         else {
           const r = v.getBoundingClientRect();

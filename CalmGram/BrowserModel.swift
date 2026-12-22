@@ -346,8 +346,9 @@ final class BrowserModel {
                 web.setAllMediaPlaybackSuspended(false)
                 web.evaluateJavaScript("window.__calmReportChrome && window.__calmReportChrome(true)")
             } else {
+                // A plain pause: Instagram's player notices it and stays usable.
+                // (Suspending media left its player stuck: black video, silent voice messages.)
                 web.pauseAllMediaPlayback()
-                web.setAllMediaPlaybackSuspended(true)
             }
         }
     }
